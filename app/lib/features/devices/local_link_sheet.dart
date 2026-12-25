@@ -94,6 +94,77 @@ class _LocalLinkSheetState extends State<LocalLinkSheet> {
     }
   }
 
+  /// Client-side LAN discovery: listen for the payload's own broadcast (UDP 34290) directly,
+  /// so it works with a cloud server too (the server never touches the shop LAN).
+  Future<void> _search() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _step = 'بدوّر على البلايستيشن في الشبكة… (٨ ثواني)';
+    });
+    final found = <PayloadInfo>[];
+    try {
+      await for (final p
+          in LocalConsole.discover(window: const Duration(seconds: 8))) {
+        if (found.every((e) => e.ip != p.ip)) found.add(p);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _step = null;
+          _error =
+              'مقدرناش نسمع الشبكة. اتأكد إنك على واي فاي المحل وإن إذن الشبكة المحلية مسموح. ($e)';
+        });
+      }
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _step = null;
+    });
+    if (found.isEmpty) {
+      setState(() => _error =
+          'مالقيناش أجهزة. اتأكد إن البلايستيشن شغّال ومعدّل (GoldHEN/etaHEN) و FTP مفعّل، وعلى نفس الواي فاي.');
+      return;
+    }
+    final picked = await showModalBottomSheet<PayloadInfo>(
+      context: context,
+      builder: (sheet) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            ListTile(
+              title: Text('لقينا ${found.length} جهاز',
+                  style: const TextStyle(fontWeight: FontWeight.bold)),
+            ),
+            for (final p in found)
+              ListTile(
+                leading: const Icon(Icons.sports_esports,
+                    color: Color(0xff2fd27a)),
+                title: Text(
+                  '${p.platform == 'ps5' ? 'PS5' : 'PS4'}${p.name.isNotEmpty ? ' · ${p.name}' : ''} معدّل',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                subtitle: Text(p.ip, textDirection: TextDirection.ltr),
+                trailing: const Icon(Icons.link),
+                onTap: () => Navigator.pop(sheet, p),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (picked != null && mounted) {
+      setState(() {
+        _ip.text = picked.ip;
+        _type = picked.platform == 'ps5' ? 'ps5' : 'ps4';
+      });
+      await _link();
+    }
+  }
+
   Future<void> _refresh() async {
     final c = _console;
     if (c == null) return;
@@ -207,6 +278,18 @@ class _LocalLinkSheetState extends State<LocalLinkSheet> {
               _busy ? null : (s) => setState(() => _type = s.first),
         ),
         const SizedBox(height: 12),
+        FilledButton.icon(
+          onPressed: _busy ? null : _search,
+          style: FilledButton.styleFrom(
+              padding: const EdgeInsets.symmetric(vertical: 14)),
+          icon: const Icon(Icons.wifi_find),
+          label: const Text('بحث عن البلايستيشن في الشبكة',
+              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+        ),
+        const SizedBox(height: 10),
+        Text('أو اكتب الـ IP يدوي:',
+            style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12.5)),
+        const SizedBox(height: 6),
         TextField(
           controller: _ip,
           enabled: !_busy,
