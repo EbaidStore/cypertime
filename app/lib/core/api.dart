@@ -1,0 +1,135 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+class ApiError implements Exception {
+  const ApiError(this.status, this.message);
+  final int status;
+  final String message;
+  @override
+  String toString() => message;
+}
+
+class ShopApi {
+  ShopApi(this.origin, {this.token});
+  final Uri origin;
+  final String? token;
+
+  static Uri parseOrigin(String value, {bool allowLocalHttp = false}) {
+    final uri = Uri.parse(value.trim());
+    final b = _ipv4(uri.host);
+    final host = uri.host.toLowerCase();
+    final isLocal =
+        host == 'localhost' ||
+        host.endsWith('.localhost') ||
+        (b != null &&
+            (b[0] == 127 ||
+                b[0] == 10 ||
+                (b[0] == 192 && b[1] == 168) ||
+                (b[0] == 172 && b[1] >= 16 && b[1] <= 31)));
+    if (uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        (uri.path.isNotEmpty && uri.path != '/') ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        !(uri.scheme == 'https' ||
+            (allowLocalHttp && isLocal && uri.scheme == 'http'))) {
+      throw const FormatException(
+        'اكتب عنوان السيرفر بـ HTTPS من غير مسار إضافي',
+      );
+    }
+    return uri;
+  }
+
+  Future<dynamic> request(
+    String path, {
+    Map<String, dynamic>? body,
+    String? method,
+    Duration timeout = const Duration(seconds: 10),
+  }) async {
+    final verb = method ?? (body == null ? 'GET' : 'POST');
+    final target = origin.resolve(path);
+    if (target.origin != origin.origin || !path.startsWith('/')) {
+      throw const FormatException('عنوان API غير صالح');
+    }
+    // package:http works the same on Android, iOS, Windows, Linux and the web.
+    final client = http.Client();
+    try {
+      return await (() async {
+        final req = http.Request(verb, target)
+          ..followRedirects = false
+          ..headers['Accept'] = 'application/json';
+        if (token != null) req.headers['Authorization'] = 'Bearer $token';
+        if (body != null) {
+          req.headers['Content-Type'] = 'application/json; charset=utf-8';
+          req.body = jsonEncode(body);
+        }
+        final res = await client.send(req);
+        final bytes = BytesBuilderGuard();
+        await for (final chunk in res.stream) {
+          bytes.add(chunk);
+        }
+        dynamic data;
+        try {
+          data = jsonDecode(utf8.decode(bytes.take()));
+        } on FormatException {
+          data = null;
+        }
+        if (res.statusCode >= 300) {
+          throw ApiError(
+            res.statusCode,
+            data is Map && data['error'] is String
+                ? data['error'] as String
+                : 'السيرفر رجّع خطأ (${res.statusCode})',
+          );
+        }
+        if (data == null) {
+          throw const FormatException('رد السيرفر مش بالصيغة المتوقعة');
+        }
+        return data;
+      })().timeout(timeout);
+    } on TimeoutException {
+      throw const ApiError(
+        0,
+        'مش قادر أوصل لسيرفر المحل. اتأكد إن السيرفر شغّال على الكمبيوتر، وإن الفون على نفس شبكة الواي فاي، وإن الفايروول مش مانع. تقدر كمان تكتب عنوان السيرفر يدوي من «إعداد متقدم».',
+      );
+    } on http.ClientException {
+      throw const ApiError(
+        0,
+        'مش قادر أوصل للسيرفر. اتأكد من الشبكة وإن السيرفر شغال.',
+      );
+    } finally {
+      client.close();
+    }
+  }
+
+  static List<int>? _ipv4(String host) {
+    final parts = host.split('.');
+    if (parts.length != 4) return null;
+    final out = <int>[];
+    for (final p in parts) {
+      final n = int.tryParse(p);
+      if (n == null ||
+          n < 0 ||
+          n > 255 ||
+          p.isEmpty ||
+          (p.length > 1 && p.startsWith('0')))
+        return null;
+      out.add(n);
+    }
+    return out;
+  }
+}
+
+class BytesBuilderGuard {
+  final List<int> _bytes = [];
+  void add(List<int> chunk) {
+    if (_bytes.length + chunk.length > 4 * 1024 * 1024) {
+      throw const FormatException('رد السيرفر أكبر من المسموح');
+    }
+    _bytes.addAll(chunk);
+  }
+
+  List<int> take() => _bytes;
+}

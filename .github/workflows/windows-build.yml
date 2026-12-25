@@ -1,0 +1,31 @@
+# ضعه في مستودعك تحت: .github/workflows/windows-build.yml
+# بيبني نسخة Windows على ماكينة ويندوز في GitHub وينتج ملف CyberTime-Windows.zip للتنزيل.
+# ملاحظة: بيفترض ان مشروع Flutter (فولدر app) في جذر المستودع. لو حطيت محتوى app مباشرة في الجذر،
+#         احذف "working-directory: app" من الخطوات.
+name: Build Windows
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.4'
+      - name: Get packages
+        working-directory: app
+        run: flutter pub get
+      - name: Build Windows (Release)
+        working-directory: app
+        run: flutter build windows --release --dart-define=SHOP_SERVER=https://cybertime.runasp.net
+      - name: Zip
+        working-directory: app
+        run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath ${{ github.workspace }}/CyberTime-Windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CyberTime-Windows
+          path: CyberTime-Windows.zip

@@ -1,0 +1,436 @@
+import 'dart:math';
+
+import 'package:flutter/material.dart';
+
+import '../../core/api.dart';
+
+typedef _Row = Map<String, dynamic>;
+String _money(Object? n) => '${(n as num?)?.toStringAsFixed(2) ?? '0.00'} ج.م';
+String _error(Object e) => e is ApiError
+    ? e.message
+    : 'مقدرناش نحمّل البيانات. اتأكد من الاتصال وجرب تاني.';
+String _id() {
+  final r = Random.secure();
+  final b = List.generate(16, (_) => r.nextInt(256));
+  b[6] = (b[6] & 15) | 64;
+  b[8] = (b[8] & 63) | 128;
+  final h = b.map((e) => e.toRadixString(16).padLeft(2, '0')).join();
+  return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}';
+}
+
+String _month(DateTime d) => '${d.year}-${d.month.toString().padLeft(2, '0')}';
+
+class OperationsScreen extends StatefulWidget {
+  const OperationsScreen({super.key, required this.api});
+  final ShopApi api;
+  @override
+  State<OperationsScreen> createState() => _OperationsState();
+}
+
+class _OperationsState extends State<OperationsScreen> {
+  int days = 7;
+  late Future<_Row> data = load();
+  Future<_Row> load() async =>
+      await widget.api.request('/api/reports/operations?days=$days') as _Row;
+  void refresh() {
+    final f = load();
+    setState(() {
+      data = f;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: const Text('تقارير التشغيل'),
+      actions: [
+        IconButton(
+          onPressed: refresh,
+          icon: const Icon(Icons.refresh),
+          tooltip: 'تحديث',
+        ),
+      ],
+    ),
+    body: FutureBuilder<_Row>(
+      future: data,
+      builder: (context, state) {
+        if (state.connectionState != ConnectionState.done)
+          return const Center(child: CircularProgressIndicator());
+        if (state.hasError) return Center(child: Text(_error(state.error!)));
+        final x = state.data!;
+        return ListView(
+          padding: const EdgeInsets.all(12),
+          children: [
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final d in [1, 7, 30, 60])
+                  ChoiceChip(
+                    label: Text(d == 1 ? 'النهارده' : '$d يوم'),
+                    selected: d == days,
+                    onSelected: (_) {
+                      days = d;
+                      refresh();
+                    },
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Card(
+              child: Column(
+                children: [
+                  _line('إجمالي الفواتير', _money(x['sales'])),
+                  _line('مصروفات الوردية المسجلة', _money(x['postedExpenses'])),
+                  _line('المرتبات المسجلة', _money(x['accruedPay'])),
+                  _line('تكلفة التوريدات', _money(x['stockPurchases'])),
+                  _line('تقدير نتيجة التشغيل', _money(x['operatingEstimate'])),
+                  _line('الآجل القائم حالياً', _money(x['openDebt'])),
+                  _line('أصناف قربت تخلص', '${x['shortages']}'),
+                ],
+              ),
+            ),
+            const Text(
+              'تقدير التشغيل = الفواتير ناقص المصروفات والمرتبات والتوريدات. مش صافي ربح محاسبي، ومش كشف تحصيل.',
+            ),
+            const SizedBox(height: 14),
+            Text(
+              'الإيراد ووقت اللعب لكل جهاز',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            if ((x['devices'] as List).isEmpty)
+              const Text('مفيش فواتير في الفترة دي.'),
+            for (final d in x['devices'] as List)
+              Card(
+                child: ListTile(
+                  title: Text('${d['name']}'),
+                  subtitle: Text(
+                    '${((d['seconds'] as num) / 3600).toStringAsFixed(1)} ساعة لعب',
+                  ),
+                  trailing: Text(_money(d['total'])),
+                ),
+              ),
+            const SizedBox(height: 14),
+            Text(
+              'أكتر ساعات إصدار الفواتير',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            for (final h in (x['hour'] as List).take(5))
+              Card(
+                child: ListTile(
+                  title: Text(
+                    '${h['hour'].toString().padLeft(2, '0')}:00',
+                    textDirection: TextDirection.ltr,
+                    textAlign: TextAlign.right,
+                  ),
+                  trailing: Text('${h['invoices']} فاتورة'),
+                ),
+              ),
+          ],
+        );
+      },
+    ),
+  );
+}
+
+Widget _line(String label, String value) => Padding(
+  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+  child: Row(
+    children: [
+      Expanded(child: Text(label)),
+      Flexible(
+        child: Text(value, style: const TextStyle(fontWeight: FontWeight.bold)),
+      ),
+    ],
+  ),
+);
+
+class PayrollScreen extends StatefulWidget {
+  const PayrollScreen({super.key, required this.api});
+  final ShopApi api;
+  @override
+  State<PayrollScreen> createState() => _PayrollState();
+}
+
+class _PayrollState extends State<PayrollScreen> {
+  late Future<List> data = load();
+  Future<List> load() async => await widget.api.request('/api/payroll') as List;
+  void refresh() {
+    final f = load();
+    setState(() {
+      data = f;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: const Text('المرتبات والسُلف'),
+      actions: [
+        IconButton(
+          tooltip: 'تحديث',
+          onPressed: refresh,
+          icon: const Icon(Icons.refresh),
+        ),
+      ],
+    ),
+    body: FutureBuilder<List>(
+      future: data,
+      builder: (context, state) {
+        if (state.connectionState != ConnectionState.done)
+          return const Center(child: CircularProgressIndicator());
+        if (state.hasError) return Center(child: Text(_error(state.error!)));
+        if (state.data!.isEmpty)
+          return const Center(child: Text('ضيف موظف من شاشة الموظفين الأول.'));
+        return ListView(
+          padding: const EdgeInsets.all(12),
+          children: [
+            for (final x in state.data!)
+              Card(
+                child: ListTile(
+                  title: Text('${x['fullName']}'),
+                  subtitle: Text('رصيد المستحقات: ${_money(x['balance'])}'),
+                  trailing: const Icon(Icons.chevron_left),
+                  onTap: () async {
+                    await Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(
+                        builder: (_) =>
+                            _PayrollDetail(api: widget.api, id: x['id'] as int),
+                      ),
+                    );
+                    if (mounted) refresh();
+                  },
+                ),
+              ),
+          ],
+        );
+      },
+    ),
+  );
+}
+
+class _PayrollDetail extends StatefulWidget {
+  const _PayrollDetail({required this.api, required this.id});
+  final ShopApi api;
+  final int id;
+  @override
+  State<_PayrollDetail> createState() => _PayrollDetailState();
+}
+
+class _PayrollDetailState extends State<_PayrollDetail> {
+  String get path => '/api/payroll/${widget.id}';
+  late Future<_Row> data = load();
+  Future<_Row> load() async => await widget.api.request(path) as _Row;
+  void refresh() {
+    final f = load();
+    setState(() {
+      data = f;
+    });
+  }
+
+  Future<void> entry(String kind) async {
+    final did = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _PayrollEntry(api: widget.api, path: path, kind: kind),
+    );
+    if (did == true && mounted) refresh();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: const Text('محفظة الموظف'),
+      actions: [
+        IconButton(
+          tooltip: 'تحديث',
+          onPressed: refresh,
+          icon: const Icon(Icons.refresh),
+        ),
+      ],
+    ),
+    body: FutureBuilder<_Row>(
+      future: data,
+      builder: (context, state) {
+        if (state.connectionState != ConnectionState.done)
+          return const Center(child: CircularProgressIndicator());
+        if (state.hasError) return Center(child: Text(_error(state.error!)));
+        final x = state.data!;
+        return ListView(
+          padding: const EdgeInsets.all(12),
+          children: [
+            Text(
+              '${x['fullName']}',
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            Card(child: _line('رصيد المستحقات', _money(x['balance']))),
+            const Text(
+              'تسجيل المرتب يضيف مستحقات. الصرف والسُلف يخصموا منها، والصرف النقدي يظهر في الخزنة.',
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              children: [
+                FilledButton(
+                  onPressed: () => entry('salary'),
+                  child: const Text('سجّل مرتب'),
+                ),
+                OutlinedButton(
+                  onPressed: () => entry('advance'),
+                  child: const Text('سجّل سلفة'),
+                ),
+                OutlinedButton(
+                  onPressed: () => entry('payout'),
+                  child: const Text('سجّل صرف'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'حركات المحفظة',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            for (final r in x['rows'] as List)
+              Card(
+                child: ListTile(
+                  title: Text(switch (r['kind']) {
+                    'salary' => 'مرتب ${r['month']}',
+                    'advance' => 'سلفة',
+                    _ => 'صرف مرتب',
+                  }),
+                  subtitle: Text(
+                    '${r['by']}${r['note']?.toString().isNotEmpty == true ? ' · ${r['note']}' : ''}',
+                  ),
+                  trailing: Text(_money(r['amount'])),
+                ),
+              ),
+          ],
+        );
+      },
+    ),
+  );
+}
+
+class _PayrollEntry extends StatefulWidget {
+  const _PayrollEntry({
+    required this.api,
+    required this.path,
+    required this.kind,
+  });
+  final ShopApi api;
+  final String path, kind;
+  @override
+  State<_PayrollEntry> createState() => _PayrollEntryState();
+}
+
+class _PayrollEntryState extends State<_PayrollEntry> {
+  final amount = TextEditingController(), note = TextEditingController();
+  final month = TextEditingController(text: _month(DateTime.now()));
+  final request = _id();
+  String method = 'cash';
+  bool busy = false;
+  String? error;
+  @override
+  void dispose() {
+    amount.dispose();
+    note.dispose();
+    month.dispose();
+    super.dispose();
+  }
+
+  Future<void> save() async {
+    final ascii = amount.text.trim().replaceAll('٫', '.').split('').map((c) {
+      final n = '٠١٢٣٤٥٦٧٨٩'.indexOf(c);
+      return n < 0 ? c : '$n';
+    }).join();
+    final n = num.tryParse(ascii);
+    if (n == null || !n.isFinite || n <= 0) {
+      setState(() => error = 'اكتب مبلغ صحيح.');
+      return;
+    }
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      await widget.api.request(
+        widget.path,
+        body: {
+          'requestId': request,
+          'kind': widget.kind,
+          'amount': n,
+          'note': note.text.trim(),
+          if (widget.kind == 'salary')
+            'month': month.text.trim()
+          else
+            'method': method,
+        },
+      );
+      if (mounted) Navigator.pop(context, true);
+    } catch (e) {
+      if (mounted)
+        setState(() {
+          busy = false;
+          error = _error(e);
+        });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !busy,
+    child: AlertDialog(
+      scrollable: true,
+      title: Text(switch (widget.kind) {
+        'salary' => 'تسجيل مرتب',
+        'advance' => 'تسجيل سلفة',
+        _ => 'تسجيل صرف',
+      }),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: amount,
+            enabled: !busy,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: const InputDecoration(labelText: 'المبلغ (ج.م)'),
+          ),
+          const SizedBox(height: 8),
+          if (widget.kind == 'salary')
+            TextField(
+              controller: month,
+              enabled: !busy,
+              decoration: const InputDecoration(labelText: 'الشهر (سنة-شهر)'),
+            )
+          else
+            DropdownButtonFormField<String>(
+              initialValue: method,
+              items: const [
+                DropdownMenuItem(value: 'cash', child: Text('نقدي')),
+                DropdownMenuItem(value: 'wallet', child: Text('محفظة')),
+              ],
+              onChanged: busy ? null : (v) => setState(() => method = v!),
+            ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: note,
+            enabled: !busy,
+            decoration: const InputDecoration(labelText: 'ملاحظة (اختياري)'),
+          ),
+          if (error != null)
+            Text(
+              error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: busy ? null : () => Navigator.pop(context),
+          child: const Text('رجوع'),
+        ),
+        FilledButton(onPressed: busy ? null : save, child: const Text('احفظ')),
+      ],
+    ),
+  );
+}

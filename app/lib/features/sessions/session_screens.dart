@@ -1,0 +1,1085 @@
+// Sessions: start, live session, menu picker, invoice.
+part of '../../main.dart';
+
+class StartSessionSheet extends StatefulWidget {
+  const StartSessionSheet({
+    required this.device,
+    this.canSetRate = true,
+    super.key,
+  });
+  final Map<String, dynamic> device;
+  final bool canSetRate;
+  @override
+  State<StartSessionSheet> createState() => _StartSessionSheetState();
+}
+
+class _StartSessionSheetState extends State<StartSessionSheet> {
+  late final TextEditingController minutes;
+  late final TextEditingController rate;
+  String? error;
+  bool openTime = false;
+
+  double? _rateOf(String key) {
+    final v = widget.device[key];
+    return v is num && v > 0 ? v.toDouble() : null;
+  }
+
+  double? get singleRate => _rateOf('hourlyRate');
+  double? get doubleRate => _rateOf('doubleRate');
+  double? get multiRate => _rateOf('multiRate');
+
+  @override
+  void initState() {
+    super.initState();
+    minutes = TextEditingController(
+      text: '${widget.device['defaultMinutes'] ?? 60}',
+    );
+    rate = TextEditingController(text: egpNumber(widget.device['hourlyRate']));
+  }
+
+  @override
+  void dispose() {
+    minutes.dispose();
+    rate.dispose();
+    super.dispose();
+  }
+
+  void pickMinutes(int m) {
+    minutes.text = '$m';
+    setState(() => error = null);
+  }
+
+  void pickRate(double r) {
+    rate.text = egpNumber(r);
+    setState(() => error = null);
+  }
+
+  void submit() {
+    final m = int.tryParse(asciiDigits(minutes.text).trim());
+    final r = double.tryParse(
+      asciiDigits(rate.text).trim().replaceAll(',', '.'),
+    );
+    String? problem;
+    if (!openTime && (m == null || m < 1 || m > 600)) {
+      problem = 'المدة من دقيقة لـ ٦٠٠ دقيقة';
+    } else if (widget.canSetRate && (r == null || !r.isFinite || r <= 0)) {
+      problem = 'سعر الساعة لازم يكون رقم أكبر من صفر';
+    }
+    if (problem != null) {
+      setState(() => error = problem);
+      return;
+    }
+    Navigator.pop(context, <String, dynamic>{
+      if (openTime) 'openTime': true else 'minutes': m!,
+      if (widget.canSetRate &&
+          r != (widget.device['hourlyRate'] as num?)?.toDouble())
+        'rate': r!.round(),
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final (errorInk, errorBg) = tints(colors, 3);
+    // rate tiers this device actually has configured (single always; double/multi if priced)
+    final tiers = <(String, double)>[
+      if (singleRate != null) ('سينجل', singleRate!),
+      if (doubleRate != null) ('زوجي', doubleRate!),
+      if (multiRate != null) ('مالتي', multiRate!),
+    ];
+    final currentRate = double.tryParse(
+      asciiDigits(rate.text).trim().replaceAll(',', '.'),
+    );
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  iconChip(colors, Icons.play_arrow, size: 34),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'بداية جلسة · ${widget.device['name'] ?? ''}',
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close),
+                    tooltip: 'إغلاق',
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              // Timed vs open-ended time
+              SegmentedButton<bool>(
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment(value: false, label: Text('بالوقت'), icon: Icon(Icons.timer_outlined)),
+                  ButtonSegment(value: true, label: Text('وقت مفتوح'), icon: Icon(Icons.all_inclusive)),
+                ],
+                selected: {openTime},
+                onSelectionChanged: (s) => setState(() {
+                  openTime = s.first;
+                  error = null;
+                }),
+              ),
+              if (!openTime) ...[
+                const SizedBox(height: 14),
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Text('المدة',
+                      style: TextStyle(color: colors.onSurfaceVariant, fontWeight: FontWeight.w700, fontSize: 13)),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final p in const [(30, 'نص ساعة'), (60, 'ساعة'), (90, 'ساعة ونص'), (120, 'ساعتين')])
+                      _chip(colors, p.$2, int.tryParse(asciiDigits(minutes.text)) == p.$1, () => pickMinutes(p.$1)),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: minutes,
+                  keyboardType: TextInputType.number,
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(
+                    labelText: 'أو اكتب المدة بالدقيقة',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ] else ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: tints(colors, 2).$2,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    'وقت مفتوح: العدّاد بيزيد والفاتورة بتتحسب على الوقت اللي اتلعب فعلًا لحد ما تقفل الجلسة.',
+                    style: TextStyle(color: tints(colors, 2).$1, fontSize: 12.5, fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ],
+              if (widget.canSetRate) ...[
+                const SizedBox(height: 16),
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Text('السعر',
+                      style: TextStyle(color: colors.onSurfaceVariant, fontWeight: FontWeight.w700, fontSize: 13)),
+                ),
+                const SizedBox(height: 8),
+                if (tiers.length > 1)
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final t in tiers)
+                        _chip(colors, '${t.$1} · ${egpNumber(t.$2)}', currentRate == t.$2, () => pickRate(t.$2)),
+                    ],
+                  ),
+                if (tiers.length > 1) const SizedBox(height: 10),
+                TextField(
+                  controller: rate,
+                  onChanged: (_) => setState(() {}),
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'سعر الساعة (ج.م)',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+              if (error != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 9,
+                  ),
+                  decoration: BoxDecoration(
+                    color: errorBg,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    error!,
+                    style: TextStyle(
+                      color: errorInk,
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 16),
+              FilledButton(
+                onPressed: submit,
+                child: Text(openTime ? 'ابدأ وقت مفتوح' : 'ابدأ الجلسة'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _chip(ColorScheme colors, String label, bool on, VoidCallback onTap) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(999),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        decoration: BoxDecoration(
+          color: on ? colors.primary : colors.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: on ? colors.primary : colors.outlineVariant),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: on ? colors.onPrimary : colors.onSurface,
+            fontWeight: FontWeight.w700,
+            fontSize: 13,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class SessionSheet extends StatefulWidget {
+  const SessionSheet({
+    required this.api,
+    required this.sessionId,
+    required this.deviceName,
+    required this.isOwner,
+    super.key,
+  });
+  final ShopApi api;
+  final int sessionId;
+  final String deviceName;
+  final bool isOwner;
+  @override
+  State<SessionSheet> createState() => _SessionSheetState();
+}
+
+class _SessionSheetState extends State<SessionSheet> {
+  Map<String, dynamic>? session;
+  String? error;
+  bool busy = false;
+  bool changed = false;
+  int baseRemaining = 0;
+  DateTime baseAt = DateTime.now();
+  Timer? ticker;
+
+  @override
+  void initState() {
+    super.initState();
+    ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+    load();
+  }
+
+  @override
+  void dispose() {
+    ticker?.cancel();
+    super.dispose();
+  }
+
+  void adopt(Map<String, dynamic> data) {
+    session = data;
+    baseRemaining = (data['remainingSeconds'] as num?)?.toInt() ?? 0;
+    baseAt = DateTime.now();
+  }
+
+  Future<void> load() async {
+    try {
+      final res = await widget.api.request(
+        '/api/sessions/${widget.sessionId}',
+      ) as Map<String, dynamic>;
+      if (!mounted) return;
+      setState(() => adopt(res));
+    } on Object catch (e) {
+      if (mounted) {
+        setState(
+          () => error = e is ApiError ? e.message : 'مقدرناش نقرأ الجلسة',
+        );
+      }
+    }
+  }
+
+  int get liveSeconds {
+    if (session?['state'] != 'running') return baseRemaining;
+    final drift = DateTime.now().difference(baseAt).inSeconds;
+    return (baseRemaining - drift).clamp(0, 999999);
+  }
+
+  Future<void> act(
+    String path, {
+    Map<String, dynamic>? body,
+    String? method,
+  }) async {
+    if (busy) return;
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      final res = await widget.api.request(
+        path,
+        body: body ?? <String, dynamic>{},
+        method: method,
+      );
+      if (!mounted) return;
+      if (res is Map<String, dynamic>) {
+        setState(() {
+          adopt(res);
+          changed = true;
+        });
+      }
+    } on Object catch (e) {
+      if (mounted) {
+        setState(
+          () => error = e is ApiError ? e.message : 'مقدرناش ننفذ الطلب',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> transfer() async {
+    if (busy) return;
+    List<Map<String, dynamic>> devices;
+    try {
+      final res = await widget.api.request('/api/devices');
+      devices = (res as List).cast<Map<String, dynamic>>();
+    } catch (_) {
+      if (mounted) setState(() => error = 'مقدرناش نجيب الأجهزة');
+      return;
+    }
+    // the device this session is on now
+    final current = devices.firstWhere(
+      (d) => ((d['session'] as Map?)?['id'] as num?)?.toInt() == widget.sessionId,
+      orElse: () => <String, dynamic>{},
+    );
+    final type = current['type'];
+    final targets = devices
+        .where((d) =>
+            d['id'] != current['id'] &&
+            d['type'] == type &&
+            d['session'] == null &&
+            (d['isVirtual'] == true || d['online'] == true))
+        .toList();
+    if (!mounted) return;
+    if (targets.isEmpty) {
+      setState(() => error = 'مفيش جهاز تاني متاح من نفس النوع');
+      return;
+    }
+    final picked = await showDialog<int>(
+      context: context,
+      builder: (_) => SimpleDialog(
+        title: const Text('انقل الجلسة لجهاز'),
+        children: [
+          for (final d in targets)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, (d['id'] as num).toInt()),
+              child: Row(
+                children: [
+                  Icon(deviceIcon(d['type']?.toString()), size: 20),
+                  const SizedBox(width: 10),
+                  Text(d['name']?.toString() ?? 'جهاز'),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+    if (picked == null) return;
+    await act('/api/sessions/${widget.sessionId}/transfer',
+        body: {'targetDeviceId': picked});
+    if (mounted && error == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('اتنقلت الجلسة للجهاز الجديد')),
+      );
+    }
+  }
+
+  Future<void> extend() async {
+    final minutes = await showDialog<int>(
+      context: context,
+      builder: (_) => const ExtendDialog(),
+    );
+    if (minutes == null || minutes < 1) return;
+    await act(
+      '/api/sessions/${widget.sessionId}/extend',
+      body: {'minutes': minutes},
+    );
+  }
+
+  Future<void> addDrink() async {
+    final item = await showModalBottomSheet<Map<String, dynamic>>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Theme.of(context).cardTheme.color,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (_) => MenuPickerSheet(api: widget.api),
+    );
+    if (item == null || !mounted) return;
+    await act(
+      '/api/sessions/${widget.sessionId}/items',
+      body: {'menuItemId': item['id'], 'qty': 1},
+    );
+  }
+
+  Future<void> showAudit() async {
+    try {
+      final events = await widget.api.request(
+        '/api/sessions/${widget.sessionId}/audit',
+      ) as List;
+      if (!mounted) return;
+      const names = {
+        'start': 'بداية',
+        'extend': 'تمديد',
+        'pause': 'إيقاف مؤقت',
+        'resume': 'استكمال',
+        'close': 'قفل وفاتورة',
+        'lock': 'قفل الدراع',
+        'unlock': 'فتح الدراع',
+        'elapsed': 'الوقت خلص',
+        'device_stop': 'إيقاف من الجهاز',
+        'device_pause': 'إيقاف مؤقت من الجهاز',
+        'device_resume': 'استكمال من الجهاز',
+        'lease_lost': 'انقطاع التحكم',
+        'manual_rate': 'تعديل سعر الساعة',
+      };
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          scrollable: true,
+          title: const Text('سجل حركة الجلسة'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (events.isEmpty) const Text('مفيش حركة مسجلة.'),
+              for (final e in events)
+                ListTile(
+                  dense: true,
+                  title: Text(names[e['kind']] ?? 'حركة جلسة'),
+                  subtitle: Text(
+                    '${e['actor']} · ${DateTime.tryParse('${e['at']}')?.toLocal().toString().split('.').first ?? '—'}',
+                  ),
+                  trailing: e['minutes'] == null
+                      ? null
+                      : Text('${e['minutes']} د'),
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('تمام'),
+            ),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (mounted)
+        setState(
+          () => error = e is ApiError ? e.message : 'مقدرناش نحمّل سجل الجلسة.',
+        );
+    }
+  }
+
+  Future<void> closeSession() async {
+    final method = await showDialog<String>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('إغلاق الجلسة وإصدار الفاتورة'),
+        children: [
+          for (final entry in const {
+            'cash': 'نقدي',
+            'wallet': 'محفظة',
+            'prepaid': 'رصيد العميل',
+            'prepaid_hours': 'من باقة الوقت',
+            'deferred': 'فاتورة آجلة',
+            'cash_member': 'نقدي مع حساب عميل',
+          }.entries)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, entry.key),
+              child: Text(entry.value),
+            ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('رجوع'),
+          ),
+        ],
+      ),
+    );
+    if (method == null || !mounted) return;
+    int? customerId;
+    if (method != 'cash' && method != 'wallet') {
+      customerId = await chooseCustomer(context, widget.api);
+      if (customerId == null || !mounted) return;
+    }
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      final res = await widget.api.request(
+        '/api/sessions/${widget.sessionId}/close',
+        body: {
+          'paymentMethod': method == 'cash_member' ? 'cash' : method,
+          if (customerId != null) 'customerId': customerId,
+        },
+      ) as Map<String, dynamic>;
+      if (!mounted) return;
+      await showInvoiceSheet(context, res, api: widget.api);
+      if (!mounted) return;
+      Navigator.pop(context, true);
+    } on Object catch (e) {
+      if (mounted) {
+        setState(() {
+          busy = false;
+          error = e is ApiError ? e.message : 'مقدرناش نقفل الجلسة';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final data = session;
+    final state = data?['state']?.toString() ?? 'running';
+    final running = state == 'running';
+    final paused = state == 'paused';
+    final (errorInk, errorBg) = tints(colors, 3);
+    final items = (data?['items'] as List? ?? []).whereType<Map>().toList();
+    final tone = paused
+        ? 2
+        : running
+        ? 0
+        : 3;
+    final dark = colors.brightness == Brightness.dark;
+    final planned = (data?['plannedMinutes'] as num?)?.toDouble() ?? 0;
+    final openTime = data?['openTime'] == true;
+    final progress = planned > 0
+        ? (1 - liveSeconds / (planned * 60)).clamp(0.0, 1.0).toDouble()
+        : 0.0;
+
+    Widget billRow(String label, Object? value, {bool big = false}) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: big ? 15 : 13,
+              fontWeight: big ? FontWeight.bold : FontWeight.normal,
+              color: big ? colors.onSurface : colors.onSurfaceVariant,
+            ),
+          ),
+          const Spacer(),
+          Text(
+            egpLabel(value),
+            style: TextStyle(
+              fontSize: big ? 20 : 14,
+              fontWeight: FontWeight.bold,
+              color: big ? colors.primary : colors.onSurface,
+            ),
+          ),
+        ],
+      ),
+    );
+
+    return SafeArea(
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(18, 14, 18, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    iconChip(
+                      colors,
+                      Icons.sports_esports_outlined,
+                      tone: tone,
+                      size: 40,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        widget.deviceName,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 18,
+                        ),
+                      ),
+                    ),
+                    pill(
+                      colors,
+                      paused
+                          ? 'موقوف'
+                          : running
+                          ? 'شغّال'
+                          : 'خلص الوقت',
+                      tone,
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(context, changed),
+                      icon: const Icon(Icons.close),
+                      tooltip: 'إغلاق',
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 18),
+                // Hero: the signature glowing time ring.
+                Center(
+                  child: RingClock(
+                    seconds: openTime
+                        ? (data?['elapsedSeconds'] as num?)?.toInt()
+                        : liveSeconds,
+                    fraction: openTime ? 1 : (planned > 0 ? (1 - progress) : 0),
+                    tone: tone,
+                    diameter: 210,
+                    label: paused
+                        ? 'موقوفة مؤقتًا'
+                        : running
+                        ? 'الوقت المتبقي'
+                        : 'خلص الوقت',
+                    sub: openTime
+                        ? 'وقت مفتوح'
+                        : planned > 0
+                        ? 'من ${planned.toInt()} دقيقة'
+                        : null,
+                  ),
+                ),
+                const SizedBox(height: 18),
+                // Quick add-time, right where the cashier needs it.
+                Row(
+                  children: [
+                    for (final m in [15, 30, 60]) ...[
+                      if (m != 15) const SizedBox(width: 8),
+                      Expanded(
+                        child: OutlinedButton(
+                          onPressed: busy
+                              ? null
+                              : () => act(
+                                  '/api/sessions/${widget.sessionId}/extend',
+                                  body: {'minutes': m},
+                                ),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                          ),
+                          child: Text(
+                            '+$m د',
+                            style: const TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 16),
+                // Bill breakdown card.
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).cardTheme.color,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: dark
+                          ? const Color(0xff26304b)
+                          : const Color(0xffdbe4f0),
+                    ),
+                  ),
+                  child: Column(
+                    children: [
+                      billRow('وقت اللعب', data?['timeCharge']),
+                      billRow('المشروبات', data?['itemsTotal']),
+                      Divider(
+                        height: 16,
+                        color: dark
+                            ? const Color(0xff26304b)
+                            : const Color(0xffe4e9f2),
+                      ),
+                      billRow('الإجمالي', data?['total'], big: true),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    const Text(
+                      'المشروبات',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15,
+                      ),
+                    ),
+                    const Spacer(),
+                    FilledButton.tonalIcon(
+                      onPressed: busy ? null : addDrink,
+                      icon: const Icon(Icons.add, size: 18),
+                      label: const Text('أضف مشروب'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                if (items.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    child: Text(
+                      'مفيش مشروبات على الجلسة لسه',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                for (final item in items)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 6),
+                    padding: const EdgeInsetsDirectional.only(start: 14),
+                    decoration: BoxDecoration(
+                      color: dark
+                          ? const Color(0xff101728)
+                          : const Color(0xfff4f7fc),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colors.primary.withValues(alpha: .15),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            '${item['qty']}×',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: colors.primary,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            '${item['name']}',
+                            style: const TextStyle(fontSize: 14),
+                          ),
+                        ),
+                        Text(
+                          egpLabel(item['total']),
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: busy
+                              ? null
+                              : () => act(
+                                  '/api/sessions/${widget.sessionId}/items/${item['id']}',
+                                  method: 'DELETE',
+                                ),
+                          icon: const Icon(Icons.delete_outline, size: 18),
+                          tooltip: 'شيل من الجلسة',
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      ],
+                    ),
+                  ),
+                if (error != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: errorBg,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      error!,
+                      style: TextStyle(
+                        color: errorInk,
+                        fontSize: 13,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 18),
+                SizedBox(
+                  height: 54,
+                  child: FilledButton.icon(
+                    onPressed: busy || session == null ? null : closeSession,
+                    icon: const Icon(Icons.point_of_sale, size: 22),
+                    label: Text(
+                      'إغلاق وتحصيل · ${egpLabel(data?['total'])}',
+                      style: const TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: SizedBox(
+                        height: 46,
+                        child: OutlinedButton.icon(
+                          onPressed: busy || (!running && !paused)
+                              ? null
+                              : () => act(
+                                  '/api/sessions/${widget.sessionId}/${paused ? 'resume' : 'pause'}',
+                                ),
+                          icon: Icon(
+                            paused ? Icons.play_arrow : Icons.pause,
+                            size: 20,
+                          ),
+                          label: Text(paused ? 'استكمال' : 'إيقاف مؤقت'),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: SizedBox(
+                        height: 46,
+                        child: OutlinedButton.icon(
+                          onPressed: busy ? null : extend,
+                          icon: const Icon(Icons.more_time, size: 20),
+                          label: const Text('تمديد مخصص'),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    if (widget.isOwner)
+                      TextButton.icon(
+                        onPressed: busy ? null : showAudit,
+                        icon: const Icon(Icons.history, size: 18),
+                        label: const Text('سجل الحركة'),
+                      ),
+                    if (running || paused)
+                      TextButton.icon(
+                        onPressed: busy ? null : transfer,
+                        icon: const Icon(Icons.swap_horiz, size: 18),
+                        label: const Text('نقل لجهاز تاني'),
+                      ),
+                    if (running || paused)
+                      TextButton.icon(
+                        onPressed: busy
+                            ? null
+                            : () => showCafeCode(
+                                context,
+                                widget.api,
+                                widget.sessionId,
+                              ),
+                        icon: const Icon(Icons.qr_code_2, size: 18),
+                        label: const Text('QR منيو الجلسة'),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class MenuPickerSheet extends StatefulWidget {
+  const MenuPickerSheet({required this.api, super.key});
+  final ShopApi api;
+  @override
+  State<MenuPickerSheet> createState() => _MenuPickerSheetState();
+}
+
+class _MenuPickerSheetState extends State<MenuPickerSheet> {
+  List<Map<String, dynamic>>? items;
+  String? error;
+
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  Future<void> load() async {
+    try {
+      final res = (await widget.api.request('/api/menu') as List)
+          .cast<Map<String, dynamic>>();
+      if (mounted) setState(() => items = res);
+    } on Object catch (e) {
+      if (mounted) {
+        setState(
+          () => error = e is ApiError ? e.message : 'مقدرناش نحمّل المشروبات',
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    child: Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              iconChip(
+                Theme.of(context).colorScheme,
+                Icons.local_cafe_outlined,
+                size: 34,
+              ),
+              const SizedBox(width: 10),
+              const Expanded(
+                child: Text(
+                  'أضف مشروب على الجلسة',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+              ),
+              IconButton(
+                onPressed: () => Navigator.pop(context),
+                icon: const Icon(Icons.close),
+                tooltip: 'إغلاق',
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (error != null) Text(error!),
+          if (items == null && error == null)
+            const Padding(
+              padding: EdgeInsets.all(20),
+              child: Center(child: CircularProgressIndicator()),
+            ),
+          for (final item in items ?? <Map<String, dynamic>>[])
+            ListTile(
+              enabled: ((item['stock'] as num?)?.toInt() ?? 0) > 0,
+              leading: itemThumb(
+                Theme.of(context).colorScheme,
+                item['image'],
+                item['emoji'],
+              ),
+              title: Text(item['name']?.toString() ?? ''),
+              subtitle: Text('متاح: ${item['stock'] ?? 0}'),
+              trailing: Text(
+                egpLabel(item['price']),
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+              onTap: () => Navigator.pop(context, item),
+            ),
+        ],
+      ),
+    ),
+  );
+}
+
+Future<void> showInvoiceSheet(
+  BuildContext context,
+  Map<String, dynamic> invoice, {
+  ShopApi? api,
+}) => showDialog<void>(
+  context: context,
+  builder: (ctx) => AlertDialog(
+    scrollable: true,
+    title: Text('فاتورة ${invoice['number'] ?? ''}'),
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final line in (invoice['lines'] as List? ?? []).whereType<Map>())
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '${line['description']}',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+                Text(
+                  egpLabel(line['total']),
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+        const Divider(),
+        Row(
+          children: [
+            const Text(
+              'الإجمالي',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            const Spacer(),
+            Text(
+              egpLabel(invoice['total']),
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ],
+        ),
+      ],
+    ),
+    actions: [
+      if (api != null && invoice['id'] != null)
+        OutlinedButton(
+          onPressed: () => printWifiReceipt(context, api, invoice),
+          child: const Text('اطبع مع كود الواي فاي'),
+        ),
+      FilledButton(
+        onPressed: () => Navigator.pop(ctx),
+        child: const Text('تمام'),
+      ),
+    ],
+  ),
+);
+
+String egpNumber(Object? value) {
+  final number = value as num?;
+  if (number == null) return '';
+  return number % 1 == 0
+      ? number.toInt().toString()
+      : number.toStringAsFixed(2);
+}
