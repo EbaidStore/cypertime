@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:flutter/services.dart' show rootBundle;
 
 /// Links a modded PS4/PS5 over the LOCAL network, exactly the way the PC server does:
@@ -369,10 +370,18 @@ class LocalConsole {
   final String ip;
   final int port;
   final String token;
+  final String deviceName;
+  final num hourlyRate;
   final HttpClient _http = HttpClient()..connectionTimeout = const Duration(seconds: 8);
   HttpServer? _agent;
+  Map<String, dynamic> _cachedStatus = const {};
 
-  LocalConsole({required this.ip, required this.token, this.port = 34288});
+  LocalConsole(
+      {required this.ip,
+      required this.token,
+      this.port = 34288,
+      this.deviceName = '',
+      this.hourlyRate = 0});
 
   static const _tokenFile = '/data/playtime-guard/lan.json';
 
@@ -491,7 +500,11 @@ class LocalConsole {
     return (j is Map) ? j.cast<String, dynamic>() : <String, dynamic>{};
   }
 
-  Future<Map<String, dynamic>> status() => _send('GET', '/api/status');
+  Future<Map<String, dynamic>> status() async {
+    final s = await _send('GET', '/api/status');
+    _cachedStatus = s;
+    return s;
+  }
   Future<void> setName(String name) => _send('POST', '/api/device', {'name': name});
 
   /// Tell the payload to heartbeat to [agentUrl] (this phone) so the lease stays alive.
@@ -516,15 +529,63 @@ class LocalConsole {
     _agent = await HttpServer.bind(InternetAddress.anyIPv4, 0, shared: true);
     _agent!.listen((req) async {
       try {
-        req.response.headers.contentType = ContentType.json;
-        req.response.write(jsonEncode(
-            {'ok': true, 'leaseSeconds': leaseSeconds, 'intervalMs': 2000}));
+        final path = req.uri.path;
+        if (req.method == 'GET' && path == '/console/overlay') {
+          // The console's plugin fetches the bill/lock panel from here and draws it on screen.
+          final bytes = await _overlayBytes();
+          if (bytes == null) {
+            req.response.statusCode = 204; // nothing to show (a session is running)
+          } else {
+            req.response.statusCode = 200;
+            req.response.headers.contentType =
+                ContentType('application', 'octet-stream');
+            req.response.add(bytes);
+          }
+        } else {
+          // Heartbeat (POST /console/events) and anything else: renew the lease.
+          req.response.headers.contentType = ContentType.json;
+          req.response.write(jsonEncode(
+              {'ok': true, 'leaseSeconds': leaseSeconds, 'intervalMs': 2000}));
+        }
       } catch (_) {}
       await req.response.close();
     });
     final myIp = await _localIp();
     if (myIp == null) return null;
     return 'http://$myIp:${_agent!.port}';
+  }
+
+  /// Build the on-screen panel (bill / "go to the cashier" / "no time") as a CTO1 image the
+  /// console's plugin draws, from the last known session state. Returns null when a session is
+  /// running with time left (the game should play with nothing drawn over it).
+  Future<Uint8List?> _overlayBytes() async {
+    final st = _cachedStatus;
+    final state = '${st['state'] ?? 'idle'}';
+    final remaining = (st['remainingSeconds'] as num?)?.toInt() ?? 0;
+    if (state == 'running' && remaining > 0) return null;
+
+    final sub = deviceName.isEmpty ? null : deviceName;
+    String title, msg;
+    String? total;
+    if (state == 'paused') {
+      title = 'الوقت متوقف مؤقتًا';
+      msg = 'لاستكمال اللعب، توجّه إلى الكاشير';
+    } else if (state == 'running' || state == 'ended' || state == 'expired') {
+      title = 'انتهى الوقت';
+      msg = 'لزيادة الوقت أو دفع الحساب، توجّه إلى الكاشير';
+      final played = (st['elapsedSeconds'] as num?)?.toInt() ??
+          (st['billableSeconds'] as num?)?.toInt() ??
+          0;
+      if (hourlyRate > 0 && played > 0) {
+        final amount = (hourlyRate * played / 3600).ceil();
+        total = 'المطلوب دفعه:  $amount ج.م';
+      }
+    } else {
+      title = 'لا يوجد وقت';
+      msg = 'لفتح الوقت، توجّه إلى الكاشير';
+    }
+    return buildOverlayCto1(
+        title: title, subtitle: sub, message: msg, total: total);
   }
 
   Future<void> dispose() async {
@@ -547,4 +608,103 @@ class LocalConsole {
     } catch (_) {}
     return null;
   }
+}
+
+/// Render the shop panel (title, device, message, optional total) and encode it as CTO1 — the exact
+/// run-length format the console plugin reads and draws over the game (header "CTO1" + width/height +
+/// design-width 1920, then RLE records of count(u16) + BGRA value(u32); 0 = transparent).
+Future<Uint8List> buildOverlayCto1(
+    {required String title,
+    String? subtitle,
+    required String message,
+    String? total}) async {
+  const w = 600;
+  var h = 150;
+  if (subtitle != null) h += 30;
+  if (total != null) h += 70;
+  h += 60; // message line
+
+  const bg = ui.Color(0xFF0C142C), blue = ui.Color(0xFF3858A0);
+  const text = ui.Color(0xFFEAF0FF), dim = ui.Color(0xFF9FB2D8),
+      red = ui.Color(0xFFE42E3A);
+
+  final rec = ui.PictureRecorder();
+  final canvas = ui.Canvas(rec);
+  final rect = ui.Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble());
+  final rr = ui.RRect.fromRectAndRadius(rect, const ui.Radius.circular(16));
+  canvas.drawRRect(rr, ui.Paint()..color = bg);
+  canvas.save();
+  canvas.clipRRect(rr);
+  canvas.drawRect(ui.Rect.fromLTWH(0, 0, w.toDouble(), 6), ui.Paint()..color = blue);
+  canvas.restore();
+  canvas.drawRRect(
+      ui.RRect.fromRectAndRadius(rect.deflate(1.5), const ui.Radius.circular(15)),
+      ui.Paint()
+        ..color = blue
+        ..style = ui.PaintingStyle.stroke
+        ..strokeWidth = 2.5);
+
+  void line(String s, double y, double size, ui.Color color, bool bold) {
+    final pb = ui.ParagraphBuilder(ui.ParagraphStyle(
+        textAlign: ui.TextAlign.center,
+        textDirection: ui.TextDirection.rtl,
+        fontSize: size,
+        fontWeight: bold ? ui.FontWeight.w800 : ui.FontWeight.w400))
+      ..pushStyle(ui.TextStyle(color: color))
+      ..addText(s);
+    final p = pb.build()..layout(ui.ParagraphConstraints(width: w.toDouble() - 48));
+    canvas.drawParagraph(p, ui.Offset(24, y));
+  }
+
+  var y = 36.0;
+  line(title, y, 34, text, true);
+  y += 48;
+  if (subtitle != null) {
+    line(subtitle, y, 20, dim, false);
+    y += 34;
+  }
+  if (total != null) {
+    line(total, y, 30, red, true);
+    y += 60;
+  }
+  line(message, y, 22, dim, false);
+
+  final img = await rec.endRecording().toImage(w, h);
+  final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+  final rgba = bd!.buffer.asUint8List();
+
+  final out = BytesBuilder();
+  final head = ByteData(12)
+    ..setUint8(0, 0x43) // C
+    ..setUint8(1, 0x54) // T
+    ..setUint8(2, 0x4F) // O
+    ..setUint8(3, 0x31) // 1
+    ..setUint16(4, w, Endian.little)
+    ..setUint16(6, h, Endian.little)
+    ..setUint16(8, 1920, Endian.little);
+  out.add(head.buffer.asUint8List());
+
+  var count = 0, run = 0;
+  void flush() {
+    if (count == 0) return;
+    final r = ByteData(6)
+      ..setUint16(0, count, Endian.little)
+      ..setUint32(2, run, Endian.little);
+    out.add(r.buffer.asUint8List());
+    count = 0;
+  }
+
+  final px = w * h;
+  for (var i = 0; i < px; i++) {
+    final o = i * 4;
+    final a = rgba[o + 3];
+    final v = a < 128
+        ? 0
+        : (rgba[o + 2] | (rgba[o + 1] << 8) | (rgba[o] << 16) | (0xFF << 24));
+    if (count > 0 && (v != run || count == 0xFFFF)) flush();
+    run = v;
+    count++;
+  }
+  flush();
+  return out.toBytes();
 }
