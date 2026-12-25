@@ -421,6 +421,57 @@ class LocalConsole {
     }
   }
 
+  /// Actively scan the local /24 subnet for a modded console WITHOUT needing the payload first:
+  /// a GoldHEN PS4 answers FTP on 2121, an etaHEN PS5 on 1337. This mirrors the PC server's
+  /// first-link scan but runs on THIS device, so first-time linking works with a cloud server too.
+  static Future<List<PayloadInfo>> scanSubnet(
+      {Duration perHost = const Duration(milliseconds: 700),
+      void Function(int done, int total)? onProgress}) async {
+    final myIp = await _localIp();
+    if (myIp == null) return [];
+    final dot = myIp.lastIndexOf('.');
+    final base = myIp.substring(0, dot + 1); // e.g. "192.168.1."
+    final mine = myIp.substring(dot + 1);
+    final found = <String, PayloadInfo>{};
+
+    // Does a TCP port answer with an FTP banner ("220 ...")? GoldHEN/etaHEN FTP servers do.
+    Future<bool> ftp(String ip, int port) async {
+      Socket? s;
+      try {
+        s = await Socket.connect(ip, port, timeout: perHost);
+        final data = await s.timeout(perHost).first;
+        return utf8.decode(data, allowMalformed: true).startsWith('220');
+      } catch (_) {
+        return false;
+      } finally {
+        try {
+          s?.destroy();
+        } catch (_) {}
+      }
+    }
+
+    final hosts = <int>[];
+    for (var n = 1; n <= 254; n++) {
+      if (n.toString() != mine) hosts.add(n);
+    }
+    var done = 0;
+    const batch = 32;
+    for (var i = 0; i < hosts.length; i += batch) {
+      await Future.wait(hosts.skip(i).take(batch).map((n) async {
+        final ip = '$base$n';
+        final r = await Future.wait([ftp(ip, 1337), ftp(ip, 2121)]);
+        if (r[0]) {
+          found[ip] = PayloadInfo(ip, 34288, '', 'ps5');
+        } else if (r[1]) {
+          found[ip] = PayloadInfo(ip, 34288, '', 'ps4');
+        }
+        done++;
+        onProgress?.call(done, hosts.length);
+      }));
+    }
+    return found.values.toList();
+  }
+
   Map<String, String> get _headers =>
       {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'};
 

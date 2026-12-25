@@ -348,12 +348,28 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
       linkStatus = 'بندوّر على البلايستيشن في الشبكة… (حوالي 10 ثواني)';
     });
     try {
-      final res = await widget.api.request(
-        '/api/discovery/first-link-scan',
-        timeout: const Duration(seconds: 45),
-        body: {},
-      ) as Map<String, dynamic>;
-      final found = (res['found'] as List? ?? []).cast<Map<String, dynamic>>();
+      List<Map<String, dynamic>> found;
+      if (!kIsWeb) {
+        // Scan the shop LAN from THIS device (works with a cloud server, which can't reach the LAN):
+        // an active FTP probe finds a modded console even before the payload is on it, and the UDP
+        // listen also catches any console already running our payload.
+        final byIp = <String, Map<String, dynamic>>{};
+        for (final p in await LocalConsole.scanSubnet()) {
+          byIp[p.ip] = {'ip': p.ip, 'console': p.platform, 'health': false};
+        }
+        await for (final p
+            in LocalConsole.discover(window: const Duration(seconds: 3))) {
+          byIp[p.ip] = {'ip': p.ip, 'console': p.platform, 'health': true};
+        }
+        found = byIp.values.toList();
+      } else {
+        final res = await widget.api.request(
+          '/api/discovery/first-link-scan',
+          timeout: const Duration(seconds: 45),
+          body: {},
+        ) as Map<String, dynamic>;
+        found = (res['found'] as List? ?? []).cast<Map<String, dynamic>>();
+      }
       if (!mounted) return;
       setState(() {
         busy = false;
@@ -538,11 +554,22 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
         body: {'ip': address, 'port': 34288},
         method: 'PUT',
       );
-      await widget.api.request(
-        '/api/devices/$id/link/auto',
-        body: {},
-        timeout: const Duration(seconds: 90),
-      );
+      if (!kIsWeb && (type == 'ps4' || type == 'ps5')) {
+        // Upload + launch the payload from THIS device over the LAN. The cloud server can't reach
+        // the shop's consoles, so linking happens client-side; the device itself (name, price, IP)
+        // is already registered on the server above.
+        final link = LanLink(onStep: (s) {
+          if (mounted) setState(() => linkStatus = s);
+        });
+        final res = await link.linkDevice(ip: address, type: type);
+        if (!res.ok) throw ApiError(0, res.error ?? 'الربط ما كملش');
+      } else {
+        await widget.api.request(
+          '/api/devices/$id/link/auto',
+          body: {},
+          timeout: const Duration(seconds: 90),
+        );
+      }
       if (mounted) {
         setState(() {
           busy = false;

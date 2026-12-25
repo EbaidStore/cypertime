@@ -101,13 +101,22 @@ class _LocalLinkSheetState extends State<LocalLinkSheet> {
     setState(() {
       _busy = true;
       _error = null;
-      _step = 'بدوّر على البلايستيشن في الشبكة… (٨ ثواني)';
+      _step = 'بدوّر على البلايستيشن في الشبكة…';
     });
-    final found = <PayloadInfo>[];
+    final byIp = <String, PayloadInfo>{};
     try {
+      // 1) Active subnet scan: finds a modded console by its GoldHEN/etaHEN FTP port,
+      //    even BEFORE the payload is uploaded.
+      final scanned = await LocalConsole.scanSubnet(onProgress: (d, t) {
+        if (mounted) setState(() => _step = 'بفحص الشبكة… $d/$t');
+      });
+      for (final p in scanned) {
+        byIp[p.ip] = p;
+      }
+      // 2) Also catch any console already running our payload (announces on UDP 34290).
       await for (final p
-          in LocalConsole.discover(window: const Duration(seconds: 8))) {
-        if (found.every((e) => e.ip != p.ip)) found.add(p);
+          in LocalConsole.discover(window: const Duration(seconds: 3))) {
+        byIp[p.ip] = p;
       }
     } catch (e) {
       if (mounted) {
@@ -125,6 +134,7 @@ class _LocalLinkSheetState extends State<LocalLinkSheet> {
       _busy = false;
       _step = null;
     });
+    final found = byIp.values.toList();
     if (found.isEmpty) {
       setState(() => _error =
           'مالقيناش أجهزة. اتأكد إن البلايستيشن شغّال ومعدّل (GoldHEN/etaHEN) و FTP مفعّل، وعلى نفس الواي فاي.');

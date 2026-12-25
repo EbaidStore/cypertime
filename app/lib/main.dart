@@ -12,6 +12,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'core/api.dart';
+import 'core/lan_link.dart';
 import 'features/customers/customers.dart';
 import 'features/cafe/cafe.dart';
 import 'features/shifts/shifts.dart';
