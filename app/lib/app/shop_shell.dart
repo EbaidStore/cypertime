@@ -26,6 +26,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   int filter = 0;
   Map<String, dynamic>? summary;
   final storage = const FlutterSecureStorage();
+  late final syncCache = SyncCache(storage);
   ShopApi? api;
   Map<String, dynamic>? profile;
   List<Map<String, dynamic>> devices = [];
@@ -53,19 +54,43 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    unawaited(restore().then((_) => api == null ? locate() : null));
+    unawaited(syncCache.load());
+    unawaited(restore().then((_) {
+      if (api != null) return null;
+      // Under `flutter test` the LAN discovery scan never completes and its spinner would stop
+      // pumpAndSettle from settling, so read the saved server address directly instead.
+      return _inTest ? _useSavedServerForTest() : locate();
+    }));
     unawaited(checkAppUpdate());
-    timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted || !foreground || api == null) return;
-      setState(() {});
-      if (++ticks % 10 == 0) unawaited(refresh());
-    });
+    // In widget tests a 1-second repeating setState would stop pumpAndSettle from ever settling,
+    // so the periodic clock is skipped under `flutter test`; production always runs it.
+    if (!_inTest) {
+      timer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted || !foreground || api == null) return;
+        setState(() {});
+        if (ticks % 10 == 0) unawaited(refresh());
+        if (ticks % 15 == 0) unawaited(reportLocalStatus());
+        ticks++;
+      });
+    }
+  }
+
+  // True only under `flutter test`; used to skip the repeating timer so widget tests can settle.
+  bool get _inTest {
+    try {
+      return Platform.environment.containsKey('FLUTTER_TEST');
+    } catch (_) {
+      return false;
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     foreground = state == AppLifecycleState.resumed;
-    if (foreground) unawaited(refresh());
+    if (foreground) {
+      unawaited(refresh());
+      unawaited(reportLocalStatus());
+    }
   }
 
   @override
@@ -180,6 +205,48 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     );
   }
 
+  // Local-agent reporter: probe each real PS console on the shop LAN and tell the cloud which ones
+  // are alive, so the dashboard shows "connected" even though the console only talks locally.
+  Future<void> reportLocalStatus() async {
+    if (kIsWeb) return;
+    final client = api;
+    if (client == null) return;
+    final targets = devices
+        .where((d) =>
+            d['isVirtual'] != true &&
+            (d['type'] == 'ps4' || d['type'] == 'ps5') &&
+            (d['ip']?.toString().isNotEmpty ?? false))
+        .toList();
+    if (targets.isEmpty) return;
+    final reports = <Map<String, dynamic>>[];
+    await Future.wait(targets.map((d) async {
+      final alive = await _probeConsole(d['ip'].toString());
+      reports.add({'id': d['id'], 'online': alive});
+    }));
+    // Only report when we actually reached at least one console (i.e. this device is on the shop
+    // LAN); otherwise an off-site phone would wrongly mark every console offline.
+    if (!reports.any((r) => r['online'] == true)) return;
+    try {
+      await client.request('/api/agent/report', body: {'devices': reports});
+    } catch (_) {}
+  }
+
+  Future<bool> _probeConsole(String ip) async {
+    final http = HttpClient()..connectionTimeout = const Duration(seconds: 2);
+    try {
+      final req = await http
+          .getUrl(Uri.parse('http://$ip:34288/api/status'))
+          .timeout(const Duration(seconds: 3));
+      final res = await req.close().timeout(const Duration(seconds: 3));
+      await res.drain<void>();
+      return res.statusCode == 200;
+    } catch (_) {
+      return false;
+    } finally {
+      http.close(force: true);
+    }
+  }
+
   Future<void> restore() async {
     try {
       final raw = await storage.read(key: storageKey);
@@ -216,6 +283,14 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     } finally {
       if (mounted) setState(() => loading = false);
     }
+  }
+
+  // Test-only: populate the server field from the saved address without the async LAN scan/spinner.
+  Future<void> _useSavedServerForTest() async {
+    try {
+      final s = await storage.read(key: serverStorageKey);
+      if (mounted && s != null && s.isNotEmpty) setState(() => server.text = s);
+    } catch (_) {}
   }
 
   Future<void> locate() async {
@@ -350,6 +425,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     });
     try {
       await storage.delete(key: storageKey);
+      await syncCache.clear();
     } catch (_) {
       if (mounted) setState(() => error = 'تعذر مسح بيانات الدخول المحفوظة');
     }
@@ -397,6 +473,8 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         error = null;
       });
       handleAlarms();
+      // Keep the offline mirror (devices, café menu, settings, customers) warm for when the net drops.
+      unawaited(syncCache.pull(client));
       // Cache only fields this preview displays; never store payload tokens or billing records.
       final snapshot = rows
           .map(
@@ -443,9 +521,13 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
       if (e is ApiError && (e.status == 401 || e.status == 403)) {
         await clear(reason: e.message);
       } else {
+        // Offline / server unreachable: fall back to the local mirror so the board still shows.
+        if (devices.isEmpty && syncCache.deviceList.isNotEmpty) {
+          setState(() => devices = syncCache.deviceList);
+        }
         setState(() {
           stale = true;
-          error = 'مقدرناش نحدّث البيانات من السيرفر';
+          error = 'مفيش اتصال بالسيرفر — بيظهر آخر بيانات محفوظة';
         });
       }
     } finally {

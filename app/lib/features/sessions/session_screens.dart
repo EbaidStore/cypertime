@@ -888,8 +888,10 @@ class _SessionSheetState extends State<SessionSheet> {
                   ],
                 ),
                 const SizedBox(height: 6),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 4,
+                  runSpacing: 4,
                   children: [
                     if (widget.isOwner)
                       TextButton.icon(
