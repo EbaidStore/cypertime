@@ -1,8 +1,9 @@
 # ضعه في مستودعك تحت: .github/workflows/windows-build.yml
 # بيبني نسخة Windows على ماكينة ويندوز في GitHub وينتج:
-#   - CyberTime-Setup.exe  (مثبّت كامل: تثبيت + اختصارات + إلغاء تثبيت)
+#   - CyberTime-Setup.exe   (مثبّت كامل: تثبيت + اختصارات + إلغاء تثبيت)
 #   - CyberTime-Windows.zip (نسخة محمولة بدون تثبيت)
 # بيفترض ان مشروع Flutter (فولدر app) في جذر المستودع.
+# ملف المثبّت (iss) بيتكتب هنا وقت البناء، فمش لازم يكون موجود في الريبو.
 name: Build Windows
 on:
   workflow_dispatch:
@@ -25,12 +26,49 @@ jobs:
         run: flutter build windows --release --dart-define=SHOP_SERVER=https://cybertime.runasp.net
       - name: Zip (portable)
         working-directory: app
-        run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath ${{ github.workspace }}/CyberTime-Windows.zip
+        run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath ${{ github.workspace }}/CyberTime-Windows.zip -Force
       - name: Install Inno Setup
         run: choco install innosetup -y --no-progress
+      - name: Write installer script
+        shell: pwsh
+        run: |
+          $rel = "${{ github.workspace }}\app\build\windows\x64\runner\Release"
+          if (!(Test-Path "$rel\CyberTime.exe")) { Write-Error "Build output not found at $rel"; exit 1 }
+          $iss = @"
+          #define MyAppName "CyberTime"
+          #define MyAppVersion "1.6.0"
+          #define MyAppExeName "CyberTime.exe"
+          [Setup]
+          AppId={{9C4E2A10-7B3D-4F2A-9E55-A1B2C3D4E5F6}
+          AppName={#MyAppName}
+          AppVersion={#MyAppVersion}
+          AppPublisher=CyberTime
+          DefaultDirName={autopf}\CyberTime
+          DisableProgramGroupPage=yes
+          OutputDir=${{ github.workspace }}
+          OutputBaseFilename=CyberTime-Setup
+          Compression=lzma2
+          SolidCompression=yes
+          WizardStyle=modern
+          ArchitecturesAllowed=x64
+          ArchitecturesInstallIn64BitMode=x64
+          UninstallDisplayIcon={app}\{#MyAppExeName}
+          [Languages]
+          Name: "en"; MessagesFile: "compiler:Default.isl"
+          [Tasks]
+          Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: checkedonce
+          [Files]
+          Source: "$rel\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+          [Icons]
+          Name: "{group}\CyberTime"; Filename: "{app}\{#MyAppExeName}"
+          Name: "{commondesktop}\CyberTime"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+          [Run]
+          Filename: "{app}\{#MyAppExeName}"; Description: "Run CyberTime"; Flags: nowait postinstall skipifsilent
+          "@
+          Set-Content -Path "${{ github.workspace }}\CyberTime.iss" -Value $iss -Encoding UTF8
       - name: Build installer
-        working-directory: app
-        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\CyberTime.iss /DSourceDir="${{ github.workspace }}\app\build\windows\x64\runner\Release" /DOutDir="${{ github.workspace }}"'
+        shell: pwsh
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "${{ github.workspace }}\CyberTime.iss"'
       - uses: actions/upload-artifact@v4
         with:
           name: CyberTime-Windows
