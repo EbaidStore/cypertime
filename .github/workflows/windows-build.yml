@@ -1,7 +1,8 @@
 # ضعه في مستودعك تحت: .github/workflows/windows-build.yml
-# بيبني نسخة Windows على ماكينة ويندوز في GitHub وينتج ملف CyberTime-Windows.zip للتنزيل.
-# ملاحظة: بيفترض ان مشروع Flutter (فولدر app) في جذر المستودع. لو حطيت محتوى app مباشرة في الجذر،
-#         احذف "working-directory: app" من الخطوات.
+# بيبني نسخة Windows على ماكينة ويندوز في GitHub وينتج:
+#   - CyberTime-Setup.exe  (مثبّت كامل: تثبيت + اختصارات + إلغاء تثبيت)
+#   - CyberTime-Windows.zip (نسخة محمولة بدون تثبيت)
+# بيفترض ان مشروع Flutter (فولدر app) في جذر المستودع.
 name: Build Windows
 on:
   workflow_dispatch:
@@ -22,10 +23,17 @@ jobs:
       - name: Build Windows (Release)
         working-directory: app
         run: flutter build windows --release --dart-define=SHOP_SERVER=https://cybertime.runasp.net
-      - name: Zip
+      - name: Zip (portable)
         working-directory: app
         run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath ${{ github.workspace }}/CyberTime-Windows.zip
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+      - name: Build installer
+        working-directory: app
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\CyberTime.iss /DSourceDir="build\windows\x64\runner\Release" /DOutDir="${{ github.workspace }}"'
       - uses: actions/upload-artifact@v4
         with:
           name: CyberTime-Windows
-          path: CyberTime-Windows.zip
+          path: |
+            ${{ github.workspace }}/CyberTime-Setup.exe
+            ${{ github.workspace }}/CyberTime-Windows.zip
