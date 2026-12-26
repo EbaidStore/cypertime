@@ -30,7 +30,7 @@ jobs:
         run: choco install innosetup -y --no-progress
       - name: Build installer
         working-directory: app
-        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\CyberTime.iss /DSourceDir="build\windows\x64\runner\Release" /DOutDir="${{ github.workspace }}"'
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\CyberTime.iss /DSourceDir="${{ github.workspace }}\app\build\windows\x64\runner\Release" /DOutDir="${{ github.workspace }}"'
       - uses: actions/upload-artifact@v4
         with:
           name: CyberTime-Windows
