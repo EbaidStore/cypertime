@@ -859,9 +859,11 @@ class _DevicesScreenState extends State<DevicesScreen> {
     if (saved == true && mounted) await load();
   }
 
-  Future<void> act(String path, String okText) async {
+  Future<void> act(String path, String okText, {String? method}) async {
     try {
-      await widget.api.request(path, body: <String, dynamic>{});
+      await widget.api.request(path,
+          method: method,
+          body: method == 'DELETE' ? null : <String, dynamic>{});
       if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(okText)));
@@ -949,6 +951,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
                               act(
                                 '/api/devices/${device['id']}',
                                 'اتشال الجهاز',
+                                method: 'DELETE',
                               );
                             }
                           },

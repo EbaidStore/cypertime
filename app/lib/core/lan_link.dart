@@ -375,6 +375,28 @@ class LocalConsole {
   final HttpClient _http = HttpClient()..connectionTimeout = const Duration(seconds: 8);
   HttpServer? _agent;
   Map<String, dynamic> _cachedStatus = const {};
+  int _overlayRev = 1;
+  String? _lastPanelKey;
+
+  // The console shows the panel whenever it is NOT running with time left. The key changes when the
+  // panel content should change, so the payload re-fetches only then (0 = clear, play the game).
+  String? _panelKey() {
+    final st = _cachedStatus;
+    final state = '${st['state'] ?? 'idle'}';
+    final remaining = (st['remainingSeconds'] as num?)?.toInt() ?? 0;
+    if (state == 'running' && remaining > 0) return null;
+    return state;
+  }
+
+  int _overlayRevForState() {
+    final key = _panelKey();
+    if (key == null) return 0;
+    if (key != _lastPanelKey) {
+      _overlayRev++;
+      _lastPanelKey = key;
+    }
+    return _overlayRev;
+  }
 
   LocalConsole(
       {required this.ip,
@@ -542,10 +564,23 @@ class LocalConsole {
             req.response.add(bytes);
           }
         } else {
-          // Heartbeat (POST /console/events) and anything else: renew the lease.
+          // Heartbeat (POST /console/events): the console reports its state in the body. Read it,
+          // renew the lease, and tell the console the current panel revision so it fetches the
+          // overlay when (and only when) the panel changed. overlayRev 0 = clear it (game plays).
+          try {
+            final bodyText = await utf8.decoder.bind(req).join();
+            if (bodyText.isNotEmpty) {
+              final b = jsonDecode(bodyText);
+              if (b is Map) _cachedStatus = b.cast<String, dynamic>();
+            }
+          } catch (_) {}
           req.response.headers.contentType = ContentType.json;
-          req.response.write(jsonEncode(
-              {'ok': true, 'leaseSeconds': leaseSeconds, 'intervalMs': 2000}));
+          req.response.write(jsonEncode({
+            'ok': true,
+            'leaseSeconds': leaseSeconds,
+            'intervalMs': 2000,
+            'overlayRev': _overlayRevForState(),
+          }));
         }
       } catch (_) {}
       await req.response.close();
