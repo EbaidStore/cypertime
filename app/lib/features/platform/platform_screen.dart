@@ -420,6 +420,23 @@ class _PlatformAdminScreenState extends State<PlatformAdminScreen> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
+                      if ((shop['address']?.toString().trim() ?? '').isNotEmpty)
+                        Row(
+                          children: [
+                            Icon(Icons.location_on_outlined,
+                                size: 11, color: colors.onSurfaceVariant),
+                            const SizedBox(width: 3),
+                            Expanded(
+                              child: Text(
+                                '${shop['address']}',
+                                style: TextStyle(
+                                    fontSize: 11, color: colors.onSurfaceVariant),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
                     ],
                   ),
                 ),
