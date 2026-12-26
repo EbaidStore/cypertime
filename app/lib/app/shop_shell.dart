@@ -47,12 +47,14 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   late final locator = ServerLocator(storage);
   Map<String, dynamic>? license;
   bool searching = false, advanced = false;
+  bool _updateChecked = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(restore().then((_) => api == null ? locate() : null));
+    unawaited(checkAppUpdate());
     timer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted || !foreground || api == null) return;
       setState(() {});
@@ -81,6 +83,101 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     shopDevices.dispose();
     joinCode.dispose();
     super.dispose();
+  }
+
+  // Asks the server for the latest published version and, if this build is older,
+  // prompts the cashier to update. Mandatory updates (build < minBuild) can't be skipped.
+  Future<void> checkAppUpdate() async {
+    if (_updateChecked || kIsWeb) return; // the web app is always served fresh
+    _updateChecked = true;
+    final platform = Platform.isAndroid
+        ? 'android'
+        : Platform.isWindows
+            ? 'windows'
+            : null;
+    if (platform == null) return;
+    final base = defaultServer.isNotEmpty
+        ? defaultServer
+        : (api?.origin.origin ?? '');
+    if (base.isEmpty) return;
+    try {
+      final info = await ShopApi(Uri.parse(base)).request(
+        '/api/app/version?platform=$platform',
+        timeout: const Duration(seconds: 8),
+      );
+      if (info is! Map) return;
+      final build = (info['build'] as num?)?.toInt() ?? 0;
+      final minBuild = (info['minBuild'] as num?)?.toInt() ?? 0;
+      if (build <= kAppBuild) return; // already up to date
+      final url = info['url']?.toString() ?? '';
+      final ver = info['version']?.toString() ?? '';
+      final notes = info['notes']?.toString() ?? '';
+      final mandatory = kAppBuild < minBuild;
+      if (!mounted) return;
+      await _showUpdateDialog(ver, notes, url, mandatory);
+    } catch (_) {
+      // Update check never blocks using the app; ignore network/parse errors.
+    }
+  }
+
+  Future<void> _showUpdateDialog(
+      String ver, String notes, String url, bool mandatory) async {
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: !mandatory,
+      builder: (ctx) => PopScope(
+        canPop: !mandatory,
+        child: AlertDialog(
+          icon: const Icon(Icons.system_update, size: 36),
+          title: Text(mandatory ? 'تحديث مطلوب' : 'في تحديث جديد'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                ver.isNotEmpty
+                    ? 'النسخة $ver متاحة (نسختك $kAppVersion).'
+                    : 'في نسخة أحدث من البرنامج.',
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+              if (notes.trim().isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(notes.trim()),
+              ],
+              if (mandatory) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'لازم تحدّث عشان تكمّل استخدام البرنامج.',
+                  style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            if (!mandatory)
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('بعدين'),
+              ),
+            FilledButton.icon(
+              icon: const Icon(Icons.download),
+              label: const Text('حمّل التحديث'),
+              onPressed: url.isEmpty
+                  ? null
+                  : () async {
+                      final ok = await launchUrl(
+                        Uri.parse(url),
+                        mode: LaunchMode.externalApplication,
+                      );
+                      if (!mandatory && ok && ctx.mounted) {
+                        Navigator.of(ctx).pop();
+                      }
+                    },
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> restore() async {

@@ -81,6 +81,118 @@ class _PlatformAdminScreenState extends State<PlatformAdminScreen> {
       ..showSnackBar(SnackBar(content: Text(msg)));
   }
 
+  // Publishes a new app version: every client checks /api/app/version on startup
+  // and prompts the cashier to download it.
+  Future<void> publishUpdate() async {
+    var platform = 'android';
+    final ver = TextEditingController();
+    final build = TextEditingController();
+    final url = TextEditingController();
+    final notes = TextEditingController();
+    final minBuild = TextEditingController();
+    // Prefill with whatever is already published.
+    try {
+      final cur = await widget.api.request('/api/platform/app-releases')
+          as Map<String, dynamic>;
+      final a = (cur['android'] as Map?) ?? {};
+      ver.text = a['version']?.toString() ?? '';
+      build.text = (a['build'] as num?)?.toInt().toString() ?? '';
+      url.text = a['url']?.toString() ?? '';
+      notes.text = a['notes']?.toString() ?? '';
+      final mb = (a['minBuild'] as num?)?.toInt() ?? 0;
+      minBuild.text = mb > 0 ? mb.toString() : '';
+    } catch (_) {}
+    if (!mounted) return;
+    final save = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: const Text('نشر تحديث للبرنامج'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(value: 'android', label: Text('أندرويد')),
+                    ButtonSegment(value: 'windows', label: Text('ويندوز')),
+                  ],
+                  selected: {platform},
+                  onSelectionChanged: (s) => setD(() => platform = s.first),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: ver,
+                  decoration: const InputDecoration(
+                    labelText: 'رقم النسخة', hintText: '1.7.0'),
+                ),
+                TextField(
+                  controller: build,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'رقم البناء (build)', hintText: '17'),
+                ),
+                TextField(
+                  controller: url,
+                  decoration: const InputDecoration(
+                    labelText: 'رابط التحميل', hintText: 'https://...'),
+                ),
+                TextField(
+                  controller: notes,
+                  maxLines: 2,
+                  decoration: const InputDecoration(labelText: 'إيه الجديد (اختياري)'),
+                ),
+                TextField(
+                  controller: minBuild,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'أقل build مسموح (اختياري — إجباري لو أكبر)',
+                    hintText: '0'),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('إلغاء')),
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('نشر')),
+          ],
+        ),
+      ),
+    );
+    // Read values before disposing the controllers.
+    final vVer = ver.text.trim();
+    final vBuild = int.tryParse(build.text.trim());
+    final vUrl = url.text.trim();
+    final vNotes = notes.text.trim();
+    final vMin = int.tryParse(minBuild.text.trim()) ?? 0;
+    ver.dispose();
+    build.dispose();
+    url.dispose();
+    notes.dispose();
+    minBuild.dispose();
+    if (save != true || !mounted) return;
+    setState(() => busy = true);
+    try {
+      final res = await widget.api.request('/api/platform/app-releases', body: {
+        'platform': platform,
+        'version': vVer,
+        'build': vBuild,
+        'url': vUrl,
+        'notes': vNotes,
+        'minBuild': vMin,
+      }) as Map<String, dynamic>;
+      snack('اتنشر تحديث ${res['platform']} نسخة ${res['version']}');
+    } on Object catch (e) {
+      snack(e is ApiError ? e.message : 'مقدرناش ننشر التحديث');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   Future<void> setShopStatus(Map<String, dynamic> shop, String status) async {
     if (busy) return;
     setState(() => busy = true);
@@ -226,6 +338,11 @@ class _PlatformAdminScreenState extends State<PlatformAdminScreen> {
             ],
           ),
           const Spacer(),
+          IconButton(
+            onPressed: busy ? null : publishUpdate,
+            tooltip: 'نشر تحديث للبرنامج',
+            icon: const Icon(Icons.system_update, color: Colors.white),
+          ),
           IconButton(
             onPressed: () => widget.toggleTheme(
               Theme.of(context).brightness == Brightness.dark,

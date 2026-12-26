@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'core/api.dart';
 import 'core/lan_link.dart';
@@ -42,6 +43,11 @@ const allowLocalHttp = bool.fromEnvironment(
 );
 const defaultServer = String.fromEnvironment('SHOP_SERVER');
 const storageKey = 'cybercafe-client-v1';
+
+// This build's version. Bump kAppBuild on every release so the update check can
+// compare it against the latest build published on the server.
+const kAppVersion = '1.6.0';
+const kAppBuild = 16;
 
 void main() => runApp(const CyberCafeApp());
 
