@@ -18,6 +18,9 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   final username = TextEditingController();
   final password = TextEditingController();
   final shopName = TextEditingController();
+  final shopPhone = TextEditingController();
+  final shopAddress = TextEditingController();
+  final shopDevices = TextEditingController();
   final joinCode = TextEditingController();
   String entry = 'login';
   int filter = 0;
@@ -73,6 +76,9 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     username.dispose();
     password.dispose();
     shopName.dispose();
+    shopPhone.dispose();
+    shopAddress.dispose();
+    shopDevices.dispose();
     joinCode.dispose();
     super.dispose();
   }
@@ -169,6 +175,10 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                       'username': username.text.trim(),
                       'password': password.text,
                       if (entry == 'owner') 'shopName': shopName.text.trim(),
+                      if (entry == 'owner') 'phone': shopPhone.text.trim(),
+                      if (entry == 'owner') 'address': shopAddress.text.trim(),
+                      if (entry == 'owner')
+                        'deviceCount': int.tryParse(shopDevices.text.trim()),
                       if (entry == 'staff') 'code': joinCode.text.trim(),
                     },
                   )
@@ -562,6 +572,34 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                           decoration: const InputDecoration(
                             labelText: 'اسم المحل',
                             prefixIcon: Icon(Icons.storefront_outlined),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          controller: shopPhone,
+                          keyboardType: TextInputType.phone,
+                          textDirection: TextDirection.ltr,
+                          decoration: const InputDecoration(
+                            labelText: 'رقم الموبايل',
+                            prefixIcon: Icon(Icons.phone_outlined),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          controller: shopAddress,
+                          decoration: const InputDecoration(
+                            labelText: 'العنوان',
+                            prefixIcon: Icon(Icons.location_on_outlined),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          controller: shopDevices,
+                          keyboardType: TextInputType.number,
+                          textDirection: TextDirection.ltr,
+                          decoration: const InputDecoration(
+                            labelText: 'عدد الأجهزة عندك',
+                            prefixIcon: Icon(Icons.sports_esports_outlined),
                           ),
                         ),
                         const SizedBox(height: 12),
