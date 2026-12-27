@@ -1,0 +1,108 @@
+# ضعه في مستودعك تحت: .github/workflows/release.yml
+# يبني كل مكوّنات CyberTime 1.7 دفعة واحدة ويرفعها كـArtifacts:
+#   - Windows (تطبيق Flutter: كاشير + منصّة، حسب الدور) + CyberTime-Setup.exe (Inno Setup)
+#   - Android APK
+#   - Web (نسخة المتصفح)
+#   - Backend (.NET 10 publish) + سكربت خدمة Windows
+# التطبيق واحد Flutter بأدوار (كاشير/منصّة/موبايل)، فنسخة ويندوز واحدة تغطّي الكاشير والمنصّة.
+name: Build CyberTime 1.7.1
+on:
+  workflow_dispatch:
+  push:
+    tags: [ 'v1.7*' ]
+    branches: [ main, master ]
+
+env:
+  SHOP_SERVER: https://cybertime.runasp.net
+  FLUTTER_VERSION: '3.50.4'
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, flutter-version: '3.50.4' }
+      - run: flutter pub get
+        working-directory: app
+      - run: flutter test test/live_session_test.dart test/session_flow_test.dart test/sync_controller_test.dart test/offline_queue_test.dart
+        working-directory: app
+      - run: flutter build apk --release --dart-define=SHOP_SERVER=${{ env.SHOP_SERVER }}
+        working-directory: app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CyberTime-Android
+          path: app/build/app/outputs/flutter-apk/app-release.apk
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, flutter-version: '3.50.4' }
+      - run: flutter pub get
+        working-directory: app
+      - run: flutter build web --release --dart-define=SHOP_SERVER=${{ env.SHOP_SERVER }}
+        working-directory: app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CyberTime-Web
+          path: app/build/web
+
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: '10.0.x' }
+      - run: dotnet run --project tests/server/ServerChecks.csproj -c Release
+      - run: dotnet publish -c Release -o publish --no-self-contained
+        working-directory: server-source
+      - name: include Windows service installer
+        run: cp scripts/install-service.ps1 server-source/publish/ || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CyberTime-Backend
+          path: server-source/publish
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, flutter-version: '3.50.4' }
+      - run: flutter pub get
+        working-directory: app
+      - run: flutter build windows --release --dart-define=SHOP_SERVER=${{ env.SHOP_SERVER }}
+        working-directory: app
+      - name: Zip portable
+        working-directory: app
+        run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath ${{ github.workspace }}/CyberTime-Windows.zip -Force
+      # publish the backend (.NET 10) so the installer can bundle it as a Windows service
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: '10.0.x' }
+      - name: Publish backend
+        run: dotnet publish -c Release -r win-x64 --self-contained true -o ${{ github.workspace }}/stage/server
+        working-directory: server-source
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+      - name: Stage installer inputs
+        shell: pwsh
+        run: |
+          $rel = "${{ github.workspace }}\app\build\windows\x64\runner\Release"
+          if (!(Test-Path "$rel\CyberTime.exe")) { Write-Error "Flutter build output missing"; exit 1 }
+          New-Item -ItemType Directory -Force -Path "${{ github.workspace }}\stage\app-release" | Out-Null
+          Copy-Item "$rel\*" "${{ github.workspace }}\stage\app-release" -Recurse -Force
+          Copy-Item "${{ github.workspace }}\release\payloads" "${{ github.workspace }}\stage\payloads" -Recurse -Force
+          Copy-Item "${{ github.workspace }}\scripts" "${{ github.workspace }}\stage\scripts" -Recurse -Force
+          Copy-Item "${{ github.workspace }}\scripts\cybertime-setup.iss" "${{ github.workspace }}\stage\cybertime-setup.iss" -Force
+      - name: Build full installer
+        shell: pwsh
+        working-directory: ${{ github.workspace }}/stage
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" cybertime-setup.iss'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CyberTime-Windows
+          path: |
+            ${{ github.workspace }}/stage/CyberTime-Setup.exe
+            ${{ github.workspace }}/CyberTime-Windows.zip

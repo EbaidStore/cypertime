@@ -22,7 +22,7 @@ Future<void> openStock(WidgetTester tester, FakeState state) async {
   await tester.enterText(find.byType(TextField).at(1), 'not-a-real-password');
   await tester.tap(find.text('دخول'));
   await tester.pumpAndSettle();
-  await tester.tap(find.text('المشروبات'));
+  await tester.tap(find.text('المخزن'));
   await tester.pumpAndSettle();
 }
 
@@ -46,7 +46,7 @@ void main() {
 
     Navigator.of(tester.element(find.text('المخزون'))).pop();
     await tester.pumpAndSettle();
-    await tester.tap(find.text('المشروبات'));
+    await tester.tap(find.text('المخزن'));
     await tester.pumpAndSettle();
     expect(find.text('عصير مانجا'), findsOneWidget);
   });

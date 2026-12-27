@@ -15,20 +15,12 @@ class LanLink {
   static const _elfPs4 = 'assets/payload/playtime_guard.elf';
   static const _elfPs5 = 'assets/payload/playtime_guard_ps5.elf';
   static const _prx = 'assets/payload/cybertime_input.prx';
-  // Persistent guard daemon as a GoldHEN plugin. Loaded into the shell process so the control server
-  // comes up on every boot WITHOUT elfldr (the ELF above only runs where an ELF loader is present, e.g.
-  // elfldr on 9021; on a GoldHEN-only console it never ran, which is why the device stayed disconnected).
-  static const _guardPrx = 'assets/payload/cybertime_guard.prx';
 
   // Fixed remote paths on the console (same as the server uses).
   static const pluginRemote = '/data/GoldHEN/plugins/cybertime_input.prx';
-  static const guardPluginRemote = '/data/GoldHEN/plugins/cybertime_guard.prx';
   static const pluginsIni = '/data/GoldHEN/plugins.ini';
   static const configIni = '/data/GoldHEN/config.ini';
   static const elfRemote = '/data/playtime-guard/playtime_guard.elf';
-  // GoldHEN loads plugins listed under this process section into the always-running shell, so the guard
-  // daemon is resident from boot. If a firmware/GoldHEN build does not load it here, try 'SceShellUI'.
-  static const shellSection = 'SceShellCore';
 
   static int ftpPort(String type) => type == 'ps5' ? 1337 : 2121;
   static List<int> loaderPorts(String type) =>
@@ -38,15 +30,21 @@ class LanLink {
   LanLink({this.onStep});
   void _say(String s) => onStep?.call(s);
 
-  /// Full link: install the game plugin + the persistent guard daemon plugin, fix the GoldHEN config, try
-  /// an immediate start (only does anything where an ELF loader is present), then VERIFY by the token the
-  /// daemon writes. On a GoldHEN-only console the guard plugin comes up at the next boot, so a successful
-  /// install may mean "reboot once" rather than "connected right now".
+  static bool privateIp(String ip) {
+    final parts = ip.split('.').map(int.tryParse).toList();
+    if (parts.length != 4 || parts.any((n) => n == null || n < 0 || n > 255)) return false;
+    if (parts[3] == 0 || parts[3] == 255) return false;
+    return parts[0] == 10 || (parts[0] == 192 && parts[1] == 168) ||
+        (parts[0] == 172 && parts[1]! >= 16 && parts[1]! <= 31);
+  }
+
+  /// Full link: upload plugin + payload, fix the GoldHEN config, and launch the payload.
   Future<LinkResult> linkDevice({
     required String ip,
     String type = 'ps4',
     Duration timeout = const Duration(seconds: 25),
   }) async {
+    if (!privateIp(ip) || !['ps4', 'ps5'].contains(type)) return LinkResult(false, 'اختار جهاز داخل شبكة المحل الخاصة');
     try {
       final prx = (await rootBundle.load(_prx)).buffer.asUint8List();
       final elf = (await rootBundle.load(type == 'ps5' ? _elfPs5 : _elfPs4))
@@ -55,35 +53,25 @@ class LanLink {
       if (!_validElf(elf)) {
         return LinkResult(false, 'ملف البايلود غير صالح');
       }
-      // The persistent guard plugin is optional until it is built and bundled in assets/payload.
-      Uint8List? guardPrx;
-      try {
-        final g = (await rootBundle.load(_guardPrx)).buffer.asUint8List();
-        // A real plugin is tens of KB; the bundled placeholder is a few bytes, so treat it as absent
-        // until the actual cybertime_guard.prx is built and dropped into assets/payload.
-        if (g.length >= 4096) guardPrx = g;
-      } catch (_) {
-        guardPrx = null;
-      }
 
       final ch = _Ftp(ip, ftpPort(type));
       _say('بتصل بالجهاز على الشبكة…');
       await ch.connect(timeout);
       try {
+        if (type == 'ps4') {
         _say('برفع البلجن…');
         await ch.mkd('/data/GoldHEN/plugins');
         await ch.store(pluginRemote, prx);
-        if (guardPrx != null) await ch.store(guardPluginRemote, guardPrx);
 
         _say('بظبط إعدادات GoldHEN…');
         final iniNow = await _tryRead(ch, pluginsIni);
-        await ch.store(pluginsIni,
-            utf8.encode(mergePluginsIni(iniNow, withGuard: guardPrx != null)));
+        await ch.store(pluginsIni, utf8.encode(mergePluginsIni(iniNow)));
         final cfgNow = await _tryRead(ch, configIni);
         if (cfgNow != null) {
           await ch.store(configIni, utf8.encode(enablePluginLoader(cfgNow)));
         }
 
+        }
         _say('برفع البايلود…');
         await ch.mkd('/data/playtime-guard');
         await ch.store(elfRemote, elf);
@@ -91,25 +79,24 @@ class LanLink {
         ch.close();
       }
 
-      // Best effort: start the ELF now. This only runs it on a console that already has an ELF loader;
-      // we do NOT trust its socket result (the old bug) — we verify by the token the daemon writes.
+      _say('بفحص الخدمة الموجودة…');
+      final existing = await verify(ip, type);
+      if (existing != null) return LinkResult(true, null, token: existing);
       _say('بشغّل البايلود…');
-      await _launch(ip, elf, type, timeout);
+      final launched = await _launch(ip, elf, type, timeout);
+      if (!launched.ok) return LinkResult(false, launched.error);
 
-      _say('بتأكد من الاتصال…');
-      final token = await _pollToken(ip, type, const Duration(seconds: 8));
-      if (token != null) {
-        _say('تم الربط ✅');
-        return LinkResult(true, null, token: token);
-      }
-      // Installed, but the control daemon is not live yet. With the guard plugin in place it starts by
-      // itself on the next boot (no elfldr). Without it, the ELF simply never ran on this console.
-      if (guardPrx != null) {
-        _say('اتثبّت — محتاج ريستارت مرة واحدة');
-        return LinkResult(true, null, needsReboot: true);
-      }
-      return LinkResult(false,
-          'اترفع بس التحكم ما اشتغلش (مفيش ELF loader على الجهاز). محتاج بلجن الـguard الدائم.');
+      _say('بنتأكد إن الخدمة اشتغلت والتوكن صالح…');
+      final deadline = DateTime.now().add(const Duration(seconds: 35));
+      do {
+        final token = await verify(ip, type);
+        if (token != null) {
+          _say('الخدمة ردت بنجاح؛ باقي تفعيل السيرفر');
+          return LinkResult(true, null, loaderPort: launched.port, token: token);
+        }
+        await Future<void>.delayed(const Duration(seconds: 2));
+      } while (DateTime.now().isBefore(deadline));
+      return LinkResult(false, 'الملف اتبعت لكن البايلود لم يرد على فحص الحالة. راجع إصدار النظام واللودر.');
     } on SocketException catch (e) {
       return LinkResult(false, 'مش قادر أوصل للجهاز: ${e.message}');
     } on TimeoutException {
@@ -119,15 +106,15 @@ class LanLink {
     }
   }
 
-  /// Poll the token the guard daemon writes to lan.json, so "linked" means the daemon actually came up.
-  Future<String?> _pollToken(String ip, String type, Duration total) async {
-    final deadline = DateTime.now().add(total);
-    while (DateTime.now().isBefore(deadline)) {
-      final t = await LocalConsole.readToken(ip, type: type);
-      if (t != null) return t;
-      await Future<void>.delayed(const Duration(milliseconds: 800));
-    }
-    return null;
+  Future<String?> verify(String ip, String type) async {
+    final token = await LocalConsole.readToken(ip, type: type);
+    if (token == null) return null;
+    final console = LocalConsole(ip: ip, token: token);
+    try {
+      final status = await console.status();
+      return status['state'] is String && status['deviceName'] is String ? token : null;
+    } catch (_) { return null; }
+    finally { await console.dispose(); }
   }
 
   Future<String?> _tryRead(_Ftp ch, String path) async {
@@ -149,8 +136,8 @@ class LanLink {
         s = await Socket.connect(ip, port, timeout: timeout);
         s.setOption(SocketOption.tcpNoDelay, true);
         s.add(elf);
-        await s.flush();
-        await s.close();
+        await s.flush().timeout(timeout);
+        await s.close().timeout(timeout);
         return _Launch(true, port, null);
       } catch (_) {
         last = type == 'ps5'
@@ -196,7 +183,7 @@ class LanLink {
 
   /// Rebuild plugins.ini: [default] first with our plugin, keeping the owner's own
   /// plugins, dropping the junk ([settings], test/competing locks, broken paths).
-  static String mergePluginsIni(String? existing, {bool withGuard = false}) {
+  static String mergePluginsIni(String? existing) {
     final def = <String>[];
     final sections = <MapEntry<String, List<String>>>[];
     var cur = def;
@@ -226,28 +213,7 @@ class LanLink {
       if (path.toLowerCase().endsWith('cybertime_test.prx')) continue;
       if (path.toLowerCase().endsWith('waqtak_lock.prx')) continue;
       if (path.toLowerCase() == pluginRemote.toLowerCase()) continue;
-      // The guard is re-added under the shell section below; never leave it under [default] or elsewhere
-      // (that would spawn a daemon inside every game).
-      if (path.toLowerCase() == guardPluginRemote.toLowerCase()) continue;
       if (!cur.any((x) => x.toLowerCase() == path.toLowerCase())) cur.add(path);
-    }
-    // The persistent guard daemon loads into the always-running shell process so it runs from boot.
-    if (withGuard) {
-      MapEntry<String, List<String>>? shell;
-      for (final s in sections) {
-        if (s.key.toLowerCase() == '[$shellSection]'.toLowerCase()) {
-          shell = s;
-          break;
-        }
-      }
-      if (shell == null) {
-        shell = MapEntry('[$shellSection]', <String>[]);
-        sections.add(shell);
-      }
-      if (!shell.value
-          .any((x) => x.toLowerCase() == guardPluginRemote.toLowerCase())) {
-        shell.value.insert(0, guardPluginRemote);
-      }
     }
     final out = StringBuffer();
     out.writeln('[default]');
@@ -269,13 +235,8 @@ class LinkResult {
   final bool ok;
   final String? error;
   final int? loaderPort;
-  /// Installed successfully, but the control daemon is not live yet — the persistent guard plugin will
-  /// start it on the next console reboot. The UI should ask the user to restart the console once.
-  final bool needsReboot;
-  /// The console auth token, when the daemon is already live (connected immediately, no reboot needed).
   final String? token;
-  LinkResult(this.ok, this.error,
-      {this.loaderPort, this.needsReboot = false, this.token});
+  LinkResult(this.ok, this.error, {this.loaderPort, this.token});
 }
 
 class _Launch {
@@ -386,10 +347,12 @@ class _Ftp {
       d.destroy();
       throw SocketException('FTP رفض الرفع: $reply');
     }
-    d.add(bytes);
-    await d.flush();
-    await d.close();
-    await _finish(timeout);
+    try {
+      d.add(bytes);
+      await d.flush().timeout(timeout);
+      await d.close().timeout(timeout);
+      await _finish(timeout);
+    } finally { d.destroy(); }
   }
 
   Future<Uint8List> read(String remote, int limit,
@@ -401,11 +364,13 @@ class _Ftp {
       throw SocketException('FTP رفض القراءة: $reply');
     }
     final out = <int>[];
-    await for (final chunk in d) {
-      out.addAll(chunk);
-      if (out.length > limit) break;
-    }
-    await _finish(timeout);
+    try {
+      await for (final chunk in d.timeout(timeout)) {
+        out.addAll(chunk);
+        if (out.length > limit) throw const FormatException('FTP file too large');
+      }
+      await _finish(timeout);
+    } finally { d.destroy(); }
     return Uint8List.fromList(out);
   }
 
@@ -452,16 +417,6 @@ class LocalConsole {
   int _overlayRev = 1;
   String? _lastPanelKey;
 
-  // ---- Competitor-style file control (the way Waqtak works: no daemon, no elfldr, no control port).
-  // The in-game plugin (cybertime_input.prx) reads these files over FTP and enforces them. The TIMER
-  // lives here in the app; when it runs out we just write "locked". Enabled with fileMode:true. ----
-  int _seq = 0;            // ps4lock.cmd sequence; the plugin reloads when it changes
-  Timer? _tick;            // local countdown; writes "locked" when time is up
-  DateTime? _end;          // when the current session ends
-  bool _paused = false;
-  int _pausedRemaining = 0;
-  int _lastHb = -1;        // last heartbeat counter seen (to tell the plugin is live)
-
   // The console shows the panel whenever it is NOT running with time left. The key changes when the
   // panel content should change, so the payload re-fetches only then (0 = clear, play the game).
   String? _panelKey() {
@@ -482,17 +437,12 @@ class LocalConsole {
     return _overlayRev;
   }
 
-  final bool fileMode; // true = control via FTP files (Waqtak-style), no daemon/token needed
-  final String type;   // 'ps4' or 'ps5' (picks the FTP port for file control)
-
   LocalConsole(
       {required this.ip,
-      this.token = '',
+      required this.token,
       this.port = 34288,
       this.deviceName = '',
-      this.hourlyRate = 0,
-      this.type = 'ps4',
-      this.fileMode = false});
+      this.hourlyRate = 0});
 
   static const _tokenFile = '/data/playtime-guard/lan.json';
 
@@ -601,7 +551,7 @@ class LocalConsole {
     _headers.forEach(req.headers.set);
     if (body != null) req.add(utf8.encode(jsonEncode(body)));
     final res = await req.close().timeout(const Duration(seconds: 10));
-    final text = await utf8.decoder.bind(res).join();
+    final text = await utf8.decoder.bind(res).join().timeout(const Duration(seconds: 10));
     final j = text.isEmpty ? <String, dynamic>{} : jsonDecode(text);
     if (res.statusCode >= 400) {
       throw Exception((j is Map && j['error'] != null)
@@ -611,164 +561,29 @@ class LocalConsole {
     return (j is Map) ? j.cast<String, dynamic>() : <String, dynamic>{};
   }
 
-  // ===== file-based control (fileMode): write the files the in-game plugin reads over FTP =====
-  static const _cmdFile = '/data/cybertime/ps4lock.cmd';
-  static const _hbFile = '/data/cybertime/heartbeat';
-  static const _notifyFile = '/data/cybertime/notify.txt';
-
-  // ps4lock.cmd = "seq locked mode seconds flags"  (the plugin reloads it when seq changes).
-  Future<void> _writeCmd(bool locked, int seconds) async {
-    final ch = _Ftp(ip, LanLink.ftpPort(type));
-    try {
-      await ch.connect(const Duration(seconds: 8));
-      await ch.mkd('/data/cybertime');
-      _seq++;
-      await ch.store(_cmdFile,
-          utf8.encode('$_seq ${locked ? 1 : 0} 0 $seconds 0\n'));
-    } finally {
-      ch.close();
-    }
-  }
-
-  Future<void> _writeNotifyFile(String text) async {
-    final ch = _Ftp(ip, LanLink.ftpPort(type));
-    try {
-      await ch.connect(const Duration(seconds: 8));
-      await ch.mkd('/data/cybertime');
-      await ch.store(_notifyFile, utf8.encode(text));
-    } finally {
-      ch.close();
-    }
-  }
-
-  int _remainingSec() {
-    if (_paused) return _pausedRemaining;
-    if (_end == null) return 0;
-    final r = _end!.difference(DateTime.now()).inSeconds;
-    return r > 0 ? r : 0;
-  }
-
-  void _startTick() {
-    _tick?.cancel();
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) async {
-      if (_paused || _end == null) return;
-      if (DateTime.now().isAfter(_end!)) {
-        _end = null;
-        _tick?.cancel();
-        try {
-          await _writeCmd(true, 0); // time is up -> lock
-        } catch (_) {}
-      }
-    });
-  }
-
-  // The plugin writes "<counter> <ms>" to heartbeat every second while loaded in a game.
-  Future<bool> _heartbeatAlive() async {
-    final ch = _Ftp(ip, LanLink.ftpPort(type));
-    try {
-      await ch.connect(const Duration(seconds: 6));
-      final b = await ch.read(_hbFile, 256);
-      final txt = utf8.decode(b, allowMalformed: true).trim();
-      final n = int.tryParse(txt.split(RegExp(r'\s+')).first) ?? -1;
-      // Live when the counter advances between polls (plugin actively running in a game); the first
-      // time we see any counter we treat it as live, then confirm on the next poll.
-      final live = n >= 0 && n != _lastHb;
-      _lastHb = n;
-      return live;
-    } catch (_) {
-      return false;
-    } finally {
-      ch.close();
-    }
-  }
-
   Future<Map<String, dynamic>> status() async {
-    if (fileMode) {
-      final alive = await _heartbeatAlive();
-      final rem = _remainingSec();
-      final state = _paused ? 'paused' : (rem > 0 ? 'running' : 'idle');
-      _cachedStatus = {
-        'ok': true,
-        'service': 'file',
-        'state': state,
-        'remainingSeconds': rem,
-        'deviceName': deviceName,
-        'pluginLive': alive,
-      };
-      return _cachedStatus;
-    }
     final s = await _send('GET', '/api/status');
     _cachedStatus = s;
     return s;
   }
-
-  Future<void> setName(String name) =>
-      fileMode ? Future.value() : _send('POST', '/api/device', {'name': name});
+  Future<void> setName(String name) => _send('POST', '/api/device', {'name': name});
 
   /// Tell the payload to heartbeat to [agentUrl] (this phone) so the lease stays alive.
-  Future<void> pairAgent(String agentUrl, {int intervalMs = 2000}) =>
-      _send('POST', '/api/agent',
-          {'enabled': true, 'url': agentUrl, 'intervalMs': intervalMs});
-
-  Future<void> startSession(int minutes) {
-    if (fileMode) {
-      _paused = false;
-      _end = DateTime.now().add(Duration(minutes: minutes));
-      _startTick();
-      return _writeCmd(false, minutes * 60);
-    }
-    return _send('POST', '/api/session/start',
-        {'mode': 'session', 'scope': 'session', 'minutes': minutes, 'leaseSeconds': 300});
+  Future<void> pairAgent(String agentUrl, {int intervalMs = 2000}) async {
+    final reply = await _send('POST', '/api/agent', {'enabled': true, 'url': agentUrl, 'intervalMs': intervalMs});
+    if (reply['ok'] != true) throw Exception('الجهاز لم يؤكد تفعيل الاتصال');
   }
 
-  Future<void> extend(int minutes) {
-    if (fileMode) {
-      _end = (_end ?? DateTime.now()).add(Duration(minutes: minutes));
-      if (_paused) {
-        _pausedRemaining += minutes * 60;
-        return Future.value();
-      }
-      return _writeCmd(false, _remainingSec());
-    }
-    return _send('POST', '/api/session/extend', {'minutes': minutes});
-  }
-
-  Future<void> pause() {
-    if (fileMode) {
-      if (!_paused) {
-        _pausedRemaining = _remainingSec();
-        _paused = true;
-        _tick?.cancel();
-      }
-      return _writeCmd(true, 0);
-    }
-    return _send('POST', '/api/session/pause', {});
-  }
-
-  Future<void> resume() {
-    if (fileMode) {
-      if (_paused) {
-        _paused = false;
-        _end = DateTime.now().add(Duration(seconds: _pausedRemaining));
-        _startTick();
-      }
-      return _writeCmd(false, _remainingSec());
-    }
-    return _send('POST', '/api/session/resume', {});
-  }
-
-  Future<void> stop() {
-    if (fileMode) {
-      _end = null;
-      _paused = false;
-      _tick?.cancel();
-      return _writeCmd(true, 0);
-    }
-    return _send('POST', '/api/session/stop', {'powerAction': 'none'});
-  }
-
+  Future<void> startSession(int minutes) => _send('POST', '/api/session/start',
+      {'mode': 'session', 'scope': 'session', 'minutes': minutes, 'leaseSeconds': 300});
+  Future<void> extend(int minutes) =>
+      _send('POST', '/api/session/extend', {'minutes': minutes});
+  Future<void> pause() => _send('POST', '/api/session/pause', {});
+  Future<void> resume() => _send('POST', '/api/session/resume', {});
+  Future<void> stop() =>
+      _send('POST', '/api/session/stop', {'powerAction': 'none'});
   Future<void> notify(String text) =>
-      fileMode ? _writeNotifyFile(text) : _send('POST', '/api/notify', {'text': text});
+      _send('POST', '/api/notify', {'text': text});
 
   /// Run a tiny HTTP endpoint the payload heartbeats to, renewing the lease (dead-man switch).
   /// Returns the agent URL to hand to [pairAgent]. Keeps the console locked-safe if the phone leaves.
@@ -849,7 +664,6 @@ class LocalConsole {
   }
 
   Future<void> dispose() async {
-    _tick?.cancel();
     await _agent?.close(force: true);
     _http.close(force: true);
   }

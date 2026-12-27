@@ -281,10 +281,18 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
     );
     final minutesValue = int.tryParse(asciiDigits(minutes.text).trim());
     String? problem;
-    if (deviceName.isEmpty) {
+    bool validOptional(TextEditingController c) {
+      final raw = asciiDigits(c.text).trim().replaceAll(',', '.');
+      if (raw.isEmpty) return true;
+      final n = double.tryParse(raw);
+      return n != null && n.isFinite && n >= 0 && n <= 10000 && (n * 100 - (n * 100).round()).abs() < .00001;
+    }
+    if (deviceName.isEmpty || deviceName.length > 80) {
       problem = 'اكتب اسم الجهاز';
-    } else if (rateValue == null || rateValue <= 0) {
+    } else if (rateValue == null || !rateValue.isFinite || rateValue <= 0 || rateValue > 10000) {
       problem = 'سعر الساعة لازم يكون رقم أكبر من صفر';
+    } else if (!validOptional(doubleRate) || !validOptional(multiRate)) {
+      problem = 'راجع أسعار الزوجي والمالتي (رقمان عشريان بحد أقصى)';
     } else if (minutesValue == null || minutesValue < 1 || minutesValue > 600) {
       problem = 'المدة الافتراضية من دقيقة لـ ٦٠٠';
     }
@@ -319,6 +327,8 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
             'hourlyRate': rateValue,
             'defaultMinutes': minutesValue,
             'isVirtual': true,
+            'doubleRate': optionalRate(doubleRate),
+            'multiRate': optionalRate(multiRate),
           },
         );
       }
@@ -426,7 +436,7 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
           if (picked['console'] == 'ps4' || picked['console'] == 'ps5')
             type = picked['console'] as String;
         });
-        if (editing) await save(close: false);
+        if (editing) { await save(close: false); if (error != null || busy) return; }
         await autoLink();
       }
     } on Object catch (e) {
@@ -512,7 +522,7 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
   Future<void> autoLink() async {
     if (busy) return;
     final address = asciiDigits(ip.text).trim();
-    if (!RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(address)) {
+    if (!LanLink.privateIp(address)) {
       setState(
         () => error = 'اكتب IP البلايستيشن (من إعدادات الشبكة في الجهاز)',
       );
@@ -562,7 +572,18 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
           if (mounted) setState(() => linkStatus = s);
         });
         final res = await link.linkDevice(ip: address, type: type);
-        if (!res.ok) throw ApiError(0, res.error ?? 'الربط ما كملش');
+        if (!res.ok || res.token == null) {
+          if (type != 'ps4') throw ApiError(0, res.error ?? 'الربط ما كملش');
+          if (mounted) setState(() => linkStatus = 'الخدمة لم ترد؛ بنجرب الربط المباشر من سيرفر المحل…');
+          await widget.api.request('/api/devices/$id/link/auto', body: {},
+            timeout: const Duration(seconds: 90));
+        } else {
+          if (mounted) setState(() => linkStatus = 'بفعّل الجهاز مع سيرفر المحل…');
+          await widget.api.request('/api/devices/$id/link/config',
+            method: 'PUT', body: {'ip': address, 'port': 34288, 'token': res.token});
+          await widget.api.request('/api/devices/$id/link/pair', body: {},
+            timeout: const Duration(seconds: 35));
+        }
       } else {
         await widget.api.request(
           '/api/devices/$id/link/auto',
@@ -570,10 +591,20 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
           timeout: const Duration(seconds: 90),
         );
       }
+      if (mounted) setState(() => linkStatus = 'بنتظر أول نبضة من الجهاز…');
+      final deadline = DateTime.now().add(const Duration(seconds: 35));
+      bool fresh = false;
+      do {
+        final row = await widget.api.request('/api/devices/$id') as Map;
+        fresh = row['heartbeatFresh'] == true;
+        if (fresh) break;
+        await Future<void>.delayed(const Duration(seconds: 2));
+      } while (mounted && DateTime.now().isBefore(deadline));
+      if (!fresh) throw const ApiError(409, 'الرفع تم لكن السيرفر لم يستقبل نبضة مؤكدة. استخدم سيرفر المحل على نفس الواي فاي وافتح لعبة على PS4 لو الربط FTP فقط.');
       if (mounted) {
         setState(() {
           busy = false;
-          linkStatus = 'اتربط ✓ الجهاز هيظهر متصل خلال ثواني.';
+          linkStatus = 'اتربط ✓ السيرفر استقبل نبضة مؤكدة.';
         });
       }
     } on Object catch (e) {

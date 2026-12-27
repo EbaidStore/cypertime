@@ -1,0 +1,22 @@
+# Build recipe for the independent PS4 userland target.
+# This requires a real PS4 SDK; the Linux executable is never used as an ELF substitute.
+ifndef PS4_PAYLOAD_SDK
+$(error PS4_PAYLOAD_SDK must point to the installed PS4 payload SDK)
+endif
+include $(PS4_PAYLOAD_SDK)/toolchain/orbis.mk
+SOURCES = src/main.c src/core.c src/json.c src/http.c src/platform.c src/gate.c src/input_gate.c src/freeze_ps5.c
+.PHONY: all clean
+all: build/ps4/playtime_guard.elf build/ps4/freeze_probe.elf
+# The GoldHEN plugin is embedded in the payload, which installs it into /data/GoldHEN/plugins and
+# enables it in plugins.ini by itself (no FTP needed). Build goldhen/ first (build-input-prx.sh).
+# build/ps4/cybertime_test.prx: goldhen/test_plugin/main.c built with the official GoldHEN template Makefile.
+build/ps4/prx_blob.h: build/ps4/cybertime_input.prx
+	python3 -c "import sys;d=open(sys.argv[1],'rb').read();print('static const unsigned char cybertime_input_prx[%d]={%s};'%(len(d),','.join(str(b) for b in d)))" $< > $@
+build/ps4/playtime_guard.elf: $(SOURCES) src/*.h Makefile.ps4 build/ps4/prx_blob.h
+	mkdir -p build/ps4
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=gnu11 -O2 -Wall -Wextra -Werror -DCYBERTIME_PS4 -DCYBERTIME_PS4_EMBED -Ibuild/ps4 $(LDFLAGS) -o $@ $(SOURCES) $(LDLIBS) -lkernel
+build/ps4/freeze_probe.elf: plugin/freeze_probe.c plugin/game_freeze.c plugin/game_freeze.h src/gate.c src/gate.h
+	mkdir -p build/ps4
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=gnu11 -O2 -Wall -Wextra -Werror -DCYBERTIME_PS4 $(LDFLAGS) -o $@ plugin/freeze_probe.c plugin/game_freeze.c src/gate.c $(LDLIBS) -lkernel
+clean:
+	rm -rf build/ps4

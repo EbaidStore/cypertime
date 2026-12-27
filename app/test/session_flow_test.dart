@@ -65,11 +65,10 @@ void main() {
     await tapText(tester, 'استكمال');
     expect(state.findSession(11)!['state'], 'running');
 
-    await tapText(tester, 'تمديد');
-    await tapText(tester, 'مدّد');
+    await tapText(tester, '+15 د');
     expect(state.findSession(11)!['plannedMinutes'], 45);
 
-    await tapText(tester, 'أضف');
+    await tapText(tester, 'أضف مشروب');
     await tapText(tester, 'مياه معدنية');
     final items = (state.findSession(11)!['items'] as List).cast<Map>();
     expect(items.any((i) => i['name'] == 'مياه معدنية'), isTrue);
@@ -81,7 +80,11 @@ void main() {
     final state = FakeState();
     await signIn(tester, state);
     await tapText(tester, 'تفاصيل الجلسة');
-    await tapText(tester, 'إغلاق وفاتورة');
+    // The close button shows the live total, e.g. "إغلاق وتحصيل · 27.50 ج.م".
+    await tester.ensureVisible(find.textContaining('إغلاق وتحصيل'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('إغلاق وتحصيل'));
+    await tester.pumpAndSettle();
     await tapText(tester, 'نقدي');
     expect(find.textContaining('فاتورة INV-'), findsOneWidget);
     await tapText(tester, 'تمام');
@@ -100,6 +103,7 @@ void main() {
     };
     await signIn(tester, state, user: 'ahmed');
     await tapText(tester, 'تفاصيل الجلسة');
-    expect(find.text('الإيقاف لصاحب المحل'), findsOneWidget);
+    // Staff never sees the pause control (owner-only, enforced by the server too).
+    expect(find.text('إيقاف مؤقت'), findsNothing);
   });
 }

@@ -43,7 +43,7 @@ class _LocalLinkSheetState extends State<LocalLinkSheet> {
   }
 
   bool _validIp(String ip) =>
-      RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(ip);
+      LanLink.privateIp(ip);
 
   Future<void> _link() async {
     final ip = _ip.text.trim();
@@ -69,23 +69,26 @@ class _LocalLinkSheetState extends State<LocalLinkSheet> {
       });
       return;
     }
-    // Control is file-based (the way Waqtak works): the in-game plugin reads ps4lock.cmd over FTP.
-    // No token, no daemon, no reboot. The device shows "live" once a game is running (the plugin
-    // loads into the game and writes its heartbeat).
+    // Linked — now take direct control (read token, become the agent, keep the lease alive).
     setState(() => _step = 'بجهّز التحكم المحلي…');
     try {
-      final console = LocalConsole(ip: ip, type: _type, fileMode: true);
+      final token = res.token ?? await LocalConsole.readToken(ip, type: _type);
+      if (token == null) throw Exception('مش قادر أقرا توكن الجهاز');
+      final console = LocalConsole(ip: ip, token: token);
+      final agentUrl = await console.startAgentServer();
+      if (agentUrl == null) { await console.dispose(); throw Exception('تعذر تشغيل نقطة الاتصال المحلية'); }
+      try { await console.pairAgent(agentUrl); _status = await console.status(); } catch (_) { await console.dispose(); rethrow; }
+      if (!mounted) { await console.dispose(); return; }
       _console = console;
-      await _refresh();
       _poll = Timer.periodic(const Duration(seconds: 3), (_) => _refresh());
       setState(() {
         _busy = false;
-        _step = 'اتربط ✅ التحكم بالملفات جاهز (الجهاز هيبان شغّال أول ما تفتح لعبة).';
+        _step = 'اتربط والتحكم جاهز ✅';
       });
     } catch (e) {
       setState(() {
         _busy = false;
-        _error = 'اتربط بس في مشكلة في التحكم: $e';
+        _error = 'اتربط بس التحكم مش جاهز: $e';
       });
     }
   }

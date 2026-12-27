@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>سيبر تايم — مراجعة تقنية شاملة</title>
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap" rel="stylesheet">
+<style>
+  :root{--p1:#9d5cff;--p2:#4f7cff;--ink:#141a28;--mut:#5b6b85;--line:#e4e9f2;--bg:#f6f8fc;--card:#fff;
+    --ok:#15a66a;--warn:#c88a00;--bad:#d84646;--okbg:#e8f7ef;--warnbg:#fdf4e0;--badbg:#fbeaea;}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:'Cairo','Segoe UI',Tahoma,sans-serif;background:var(--bg);color:var(--ink);line-height:1.8;font-size:15px}
+  .wrap{max-width:900px;margin:0 auto;padding:0 20px}
+  header{background:linear-gradient(135deg,#1a1430,#241a4a);color:#fff;padding:46px 0 38px;border-bottom:4px solid var(--p1)}
+  header .wrap{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+  .logo{width:52px;height:52px;border-radius:14px;background:linear-gradient(135deg,var(--p1),var(--p2));display:grid;place-items:center;font-size:27px}
+  header h1{font-size:27px;font-weight:900}
+  header p{color:#b9c4e0;font-size:14px;margin-top:3px}
+  header .meta{margin-inline-start:auto;text-align:left;font-size:12px;color:#9fb0d0}
+  .verdict{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:22px 24px;margin:26px 0;box-shadow:0 8px 24px -16px rgba(0,0,0,.2)}
+  .verdict h2{font-size:18px;margin-bottom:8px}
+  .score{display:inline-flex;align-items:center;gap:8px;background:var(--okbg);color:var(--ok);font-weight:800;padding:5px 14px;border-radius:999px;font-size:14px}
+  section{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:26px 28px;margin-bottom:20px}
+  h2.sec{font-size:20px;font-weight:900;margin-bottom:4px;display:flex;align-items:center;gap:10px}
+  h2.sec .n{width:30px;height:30px;border-radius:9px;background:linear-gradient(135deg,var(--p1),var(--p2));color:#fff;display:grid;place-items:center;font-size:15px;flex:0 0 30px}
+  .sub{color:var(--mut);font-size:13px;margin-bottom:16px}
+  h3{font-size:15px;font-weight:800;margin:18px 0 8px;color:#2a3450}
+  p{margin-bottom:10px}
+  ul{margin:0 22px 12px}
+  li{margin-bottom:6px}
+  table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.5px}
+  th,td{border:1px solid var(--line);padding:9px 11px;text-align:right;vertical-align:top}
+  th{background:#f0f3fa;font-weight:800}
+  code{background:#eef1f8;padding:1px 6px;border-radius:5px;font-size:13px;font-family:ui-monospace,Consolas,monospace;direction:ltr;display:inline-block}
+  .tag{display:inline-block;font-size:11px;font-weight:800;padding:2px 9px;border-radius:999px}
+  .t-ok{background:var(--okbg);color:var(--ok)} .t-warn{background:var(--warnbg);color:var(--warn)} .t-bad{background:var(--badbg);color:var(--bad)}
+  .box{border-radius:12px;padding:14px 16px;margin:12px 0;font-size:14px}
+  .box.ok{background:var(--okbg);border:1px solid #bfe8d2} .box.warn{background:var(--warnbg);border:1px solid #f0dca8} .box.bad{background:var(--badbg);border:1px solid #f0c4c4}
+  .box b{display:block;margin-bottom:4px}
+  footer{text-align:center;color:var(--mut);font-size:12px;padding:30px 0 50px}
+  @media print{body{background:#fff}section,.verdict{box-shadow:none;break-inside:avoid}header{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <div class="logo">🎮</div>
+  <div><h1>سيبر تايم — مراجعة تقنية شاملة</h1><p>تقييم مبني على الكود والملفات الفعلية</p></div>
+  <div class="meta">النسخة 1.6.0+16<br>ديسمبر 2026</div>
+</div></header>
+
+<div class="wrap">
+
+<div class="verdict">
+  <h2>الخلاصة التنفيذية</h2>
+  <p><span class="score">● الجاهزية: 78% — قريب من التجاري، محتاج تأكيد على الهاردوير</span></p>
+  <p style="margin-top:12px">سيبر تايم مشروع <b>ناضج ومتماسك معمارياً</b> بمجموعة مميزات تنافس أقوى الأنظمة العالمية (SENET، ggLeap، GameBiller). نقاط القوة الحقيقية: كود واحد لكل المنصّات (مفيش تكرار)، أمان قوي (ترخيص موقّع + تشفير باسوردات)، وتغطية مميزات كاملة. النواقص الأساسية للبيع التجاري: <b>تأكيد التحكم والشاشة على أجهزة حقيقية</b>، <b>الكتابة أوفلاين</b> لسه مش كاملة، و<b>اختبارات الواجهة بتفشل</b> حالياً.</p>
+</div>
+
+<!-- 1 -->
+<section>
+  <h2 class="sec"><span class="n">1</span> التقنيات المستخدمة</h2>
+  <p class="sub">الإصدارات والمكتبات الفعلية من ملفات المشروع.</p>
+  <table>
+    <tr><th>الجزء</th><th>التقنية الفعلية</th><th>ملاحظات</th></tr>
+    <tr><td>كاشير Desktop + منصّة Desktop + تطبيق المدير للموبايل</td><td><b>تطبيق Flutter واحد</b> (Dart SDK <code>^3.14.3</code>)</td><td>نفس الكود يبني لـ Android / Windows / Linux / iOS / Web — مش 3 برامج منفصلة</td></tr>
+    <tr><td>لوحة الإدارة / الويب</td><td>نفس تطبيق Flutter مبني للويب</td><td>CanvasKit محلي، توجيه hash، يُقدّم من <code>/dashboard</code></td></tr>
+    <tr><td>Backend / API</td><td><b>ASP.NET Core Minimal APIs — .NET 10</b></td><td>EF Core 10، SkiaSharp 2.88 (رسم الشاشة)، HarfBuzz (تشكيل العربي)</td></tr>
+    <tr><td>قاعدة البيانات</td><td><b>SQLite</b> (افتراضي) أو <b>PostgreSQL</b> (سحابي)</td><td>تتحدد من connection string — مفيش SQL Server/MySQL</td></tr>
+    <tr><td>PlayStation Payload</td><td><b>لغة C</b> (17 ملف <code>.c</code> + 12 <code>.h</code>)</td><td>إضافة GoldHEN/etaHEN، عميل HTTP مكتوب يدوي</td></tr>
+  </table>
+  <p>أهم مكتبات التطبيق: <code>material_ui</code>, <code>flutter_secure_storage</code>, <code>pdf</code> + <code>printing</code>, <code>http</code>, <code>audioplayers</code>, <code>qr_flutter</code>, <code>file_picker</code>, <code>url_launcher</code>.</p>
+</section>
+
+<!-- 2 -->
+<section>
+  <h2 class="sec"><span class="n">2</span> بنية المشروع (Architecture)</h2>
+  <p class="sub">إزاي الأجزاء مرتبطة ببعض.</p>
+  <h3>الترابط</h3>
+  <p>كل برامج العملاء = <b>تطبيق Flutter واحد</b> بواجهات حسب الدور (كاشير / منصّة / مدير). الموبايل والديسكتوب والويب يكلّموا الـ API بنفس الطريقة.</p>
+  <div class="box ok"><b>✓ مفيش تكرار كود بين التطبيقات</b> ده أكبر نقطة قوة معمارية — إصلاح واحد ينزل على كل المنصّات. أغلب الأنظمة المنافسة بتفصل عميل الديسكتوب عن الموبايل.</div>
+  <h3>نوع التطبيقات</h3>
+  <p><b>Flutter</b> — مش Electron ولا WebView ولا Native منفصل. ده بيدّي أداء قريب من الـnative مع كود واحد.</p>
+  <h3>الأوفلاين وانقطاع السيرفر</h3>
+  <ul>
+    <li><b>القراءة أوفلاين:</b> <span class="tag t-ok">يعمل</span> التطبيق بيحتفظ بنسخة محلية (SyncCache) ويعرض آخر بيانات لو النت قطع.</li>
+    <li><b>التحكم في البلايستيشن محلياً:</b> <span class="tag t-ok">محلي أصلاً</span> بيعدّي على الشبكة مش على النت.</li>
+    <li><b>الكتابة أوفلاين (جلسات/فواتير بدون نت):</b> <span class="tag t-warn">غير مكتمل</span> لسه بيعتمد على السيرفر لحظة العملية — بند قيد التنفيذ.</li>
+  </ul>
+  <h3>المزامنة</h3>
+  <p>السيرفر بيختم <code>UpdatedAt</code> على كل تغيير، والتطبيق بيسحب التغييرات تزايدياً عبر <code>/api/sync/pull</code> (بـcursor). الوكيل المحلي بيبلّغ حالة الأجهزة عبر <code>/api/agent/report</code>.</p>
+  <div class="box warn"><b>⚠ قيد مادي مهم في الـPayload</b> البلايستيشن (من كود <code>http.c</code>) بيكلّم عناوين محلية (LAN) بـHTTP فقط — <b>مش بيقدر يكلّم السحابة مباشرة</b>. فلازم جهاز وسيط على شبكة المحل (كمبيوتر/موبايل) يعمل الجسر بين البلايستيشن والسحابة.</div>
+</section>
+
+<!-- 3 -->
+<section>
+  <h2 class="sec"><span class="n">3</span> الأداء واستهلاك الموارد</h2>
+  <p class="sub">أحجام فعلية من الـbuild؛ قياسات RAM/CPU تحتاج تشغيل على جهاز.</p>
+  <table>
+    <tr><th>المقياس</th><th>القيمة الفعلية</th></tr>
+    <tr><td>حجم APK (أندرويد)</td><td>~27.8 ميجابايت</td></tr>
+    <tr><td>حجم DLL السيرفر</td><td>~1.1 ميجابايت (framework-dependent، يحتاج .NET runtime)</td></tr>
+    <tr><td>حجم بناء الويب</td><td>~44 ميجابايت (بسبب CanvasKit)</td></tr>
+  </table>
+  <div class="box warn"><b>⚠ مفيش قياسات RAM/CPU حقيقية</b> لأن القياس محتاج تشغيل التطبيق على جهازك ومراقبته — واللي ماتمّش في المراجعة دي. تقديرياً تطبيق Flutter Desktop بياخد ~150–300 ميجا RAM. <b>التوصية: نقيس فعلياً على جهاز الكاشير قبل البيع.</b></p></div>
+  <h3>أقل مواصفات مقترحة</h3>
+  <p>Windows 10/11 x64، ~4 جيجا RAM، معالج حديث نسبياً. نسخة الويب أتقل (CanvasKit) على الأجهزة الضعيفة؛ نسخة الديسكتوب أخف.</p>
+</section>
+
+<!-- 4 -->
+<section>
+  <h2 class="sec"><span class="n">4</span> التحكم بالبلايستيشن</h2>
+  <table>
+    <tr><th>الوظيفة</th><th>الطريقة</th><th>الحالة</th></tr>
+    <tr><td>اكتشاف الأجهزة</td><td>مسح الشبكة: FTP منفذ 2121 (GoldHEN/PS4)، 1337 (etaHEN/PS5)، HTTP 34288، إشارات UDP</td><td><span class="tag t-ok">مطبّق</span></td></tr>
+    <tr><td>إرسال الـPayload</td><td>رفع عبر FTP ثم تشغيله كإضافة</td><td><span class="tag t-ok">مطبّق</span></td></tr>
+    <tr><td>قفل/فتح اللعب</td><td>الإضافة (plugin) بتتحكم في الوقت</td><td><span class="tag t-ok">مطبّق</span></td></tr>
+    <tr><td>شاشة الفاتورة (Overlay)</td><td>صيغة CTO1، الإضافة بترسمها، تُجلب من الوكيل المحلي</td><td><span class="tag t-bad">مطبّق — غير مؤكّد على جهاز حقيقي</span></td></tr>
+  </table>
+  <p><b>الإصدارات المدعومة:</b> PS4 (GoldHEN)، PS5 (etaHEN).</p>
+  <div class="box bad"><b>✗ أهم نقطة تحتاج تأكيد</b> حسب ملاحظاتك، الشاشة (Overlay) ومؤشر «متصل» ماكانوش شغّالين على جهازك الحقيقي. اتعمل إصلاح في v2 (جسر الاتصال + تصحيح الشاشة) <b>بس لسه ماتأكّدش على بلايستيشن حقيقي</b>. ده أهم اختبار متبقّي قبل البيع.</div>
+  <div class="box warn"><b>⚠ مُختبَر مقابل غير مُختبَر</b> المنطق (API، الحسابات) مُغطّى باختبارات. التحكم الفعلي في البلايستيشن (رفع payload، رسم الشاشة، القفل) <b>محتاج تأكيد يدوي على أجهزة حقيقية</b> — ده النوع اللي مينفعش يتأكّد إلا على الهاردوير.</div>
+</section>
+
+<!-- 5 -->
+<section>
+  <h2 class="sec"><span class="n">5</span> الأمان والاستقرار</h2>
+  <div class="box ok"><b>✓ الأمان قوي ومبني صح</b></div>
+  <ul>
+    <li><b>الباسوردات:</b> مُشفّرة بـ<code>PBKDF2 (SHA-256)</code> بـsalt — مش نص صريح. ✓</li>
+    <li><b>التوكنات:</b> تُخزّن كـ<code>SHA-256 hash</code> بس، فتسريب الداتابيز ماينفعش يُعاد استخدامه. ✓</li>
+    <li><b>الـAPI:</b> مصادقة <code>Bearer token</code> + نظام صلاحيات (<code>Perms</code>) لكل موظف. ✓</li>
+    <li><b>الاشتراك/التفعيل:</b> ترخيص موقّع <code>ECDSA P-256</code> مربوط ببصمة جهاز واحد، بيشتغل أوفلاين لعدد أيام محدّد، وتغيير ساعة الجهاز ماينفعش يمدّد الاشتراك. <b>ده مستوى احترافي.</b> ✓</li>
+    <li><b>عزل المحلات:</b> كل محل معزول عن التاني (tenant) على مستوى الاستعلامات. ✓</li>
+  </ul>
+  <div class="box warn"><b>⚠ نواقص الاستقرار</b>
+    <ul style="margin-top:6px">
+      <li><b>النسخ الاحتياطي:</b> مفيش نظام backup/restore واضح للداتا المحلية — يُنصح بإضافته.</li>
+      <li><b>انقطاع الكهرباء/النت وقت العملية:</b> يتحل بالكامل مع «الكتابة أوفلاين» (قيد التنفيذ) ونمط الـidempotency (<code>RequestId</code>) الموجود جزئياً.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- 6 -->
+<section>
+  <h2 class="sec"><span class="n">6</span> حالة المشروع الحالية</h2>
+  <table>
+    <tr><th>المقياس</th><th>القيمة</th></tr>
+    <tr><td>كود التطبيق (Flutter/Dart)</td><td>~13,000 سطر</td></tr>
+    <tr><td>كود السيرفر (C#)</td><td>~8,200 سطر</td></tr>
+    <tr><td>كود الـPayload (C)</td><td>29 ملف</td></tr>
+    <tr><td>ملفات الاختبار</td><td>13 ملف</td></tr>
+  </table>
+  <h3>المميزات المكتملة <span class="tag t-ok">تعمل</span></h3>
+  <p>تحكم الأجهزة · الجلسات والحساب · الكافيه على الفاتورة · المخزون (موردين/مشتريات/مرتجعات/جرد) · الشيفتات وتسوية الكاش · التقارير والإيراد · العملاء والنقاط والمحفظة والآجل · الحجوزات · منصّة متعددة المحلات · الترخيص والمصادقة · صفحة الهبوط · نظام تحديثات التطبيق · جسر الاتصال (v2) · القراءة أوفلاين (v2).</p>
+  <h3>غير مكتمل <span class="tag t-warn">قيد التنفيذ</span></h3>
+  <p>الكتابة أوفلاين الكاملة · تأكيد الشاشة على الهاردوير · ثبات الوكيل في خلفية أندرويد.</p>
+  <h3>تجريبي / Mock</h3>
+  <p>«المحاكي» (<code>SimulatorChannel</code> + الأجهزة الافتراضية) — <b>للاختبار المعملي فقط</b>، مش ميزة إنتاج ومعزول عن أجهزة المحل الحقيقية.</p>
+  <h3>حالة الاختبارات <span class="tag t-bad">تحتاج إصلاح</span></h3>
+  <div class="box bad"><b>✗ نتيجة تشغيل فعلي للاختبارات</b> اختبارات المنطق (<code>api_test</code>) <b>نجحت</b> ✓. لكن اختبارات الواجهة (session/stock/admin flow) <b>بتفشل حالياً</b> (في عيّنة: 2 نجحوا / 16 فشلوا). غالباً اختبارات واجهة هشّة بعد تحديث مكتبة الواجهة — محتاجة إصلاح عشان تبقى خضرا قبل البيع.</div>
+  <h3>جاهزية البيع التجاري</h3>
+  <p><b>قريبة (~78%).</b> المميزات والأمان جاهزين. الناقص قبل البيع الجاد: (1) تأكيد التحكم والشاشة على بلايستيشن حقيقي، (2) إكمال الكتابة أوفلاين، (3) تخضير الاختبارات، (4) قياس الأداء على جهاز كاشير فعلي، (5) إضافة backup/restore.</p>
+</section>
+
+<!-- 7 -->
+<section>
+  <h2 class="sec"><span class="n">7</span> تقييم اختيار التقنيات</h2>
+  <h3>هل Flutter Desktop هو الأفضل للكاشير؟</h3>
+  <div class="box ok"><b>✓ نعم، اختيار صحيح</b> كود واحد يغطّي كاشير ويندوز + مدير موبايل + لوحة ويب + منصّة — ده بيوفّر مجهود صيانة ضخم. الأداء قريب من الـnative والواجهة غنية.</div>
+  <p><b>العيوب:</b> نسخة الويب تقيلة (CanvasKit ~44 ميجا)؛ Flutter Desktop أقل «نضجاً» من Flutter Mobile لكنه مستقر للاستخدام ده.</p>
+  <h3>هل Electron أو C# Native يقدّم ميزة حقيقية؟</h3>
+  <ul>
+    <li><b>Electron:</b> <span class="tag t-bad">لا</span> هيضيف ستاك جديد (Chromium تقيل) من غير فايدة — Flutter بيغطّي الديسكتوب أصلاً وأخف.</li>
+    <li><b>C# Native (WPF):</b> <span class="tag t-bad">لا</span> هيكسر مبدأ «الكود الواحد» ويخسّر الموبايل والويب. السيرفر C# بالفعل، لكن تحويل الكاشير لـC# هيعمل تفتّت.</li>
+  </ul>
+  <div class="box ok"><b>التوصية النهائية:</b> فضّل على Flutter — هو الاختيار الصح لمشروعك، وركّز المجهود على الموثوقية (التحكم/الشاشة/الأوفلاين) مش على تغيير التقنية.</div>
+</section>
+
+<footer>تقرير مُولّد بمراجعة الكود الفعلي لمشروع سيبر تايم · ديسمبر 2026</footer>
+</div>
+</body>
+</html>

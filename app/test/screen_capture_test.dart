@@ -86,7 +86,7 @@ void main() {
       await save('05-session-drawer');
       await tester.tap(find.byTooltip('إغلاق'));
       await tester.pumpAndSettle();
-      await tap('المشروبات');
+      await tap('المخزن');
       expect(find.text('بيبسي'), findsOneWidget);
       await save('06-drinks-and-stock');
       Navigator.of(tester.element(find.text('المخزون'))).pop();
@@ -97,7 +97,7 @@ void main() {
       await save('07-invoices');
       Navigator.of(tester.element(find.text('آخر الفواتير'))).pop();
       await tester.pumpAndSettle();
-      await tap('الإعدادات');
+      await tap('المزيد');
       await save('08-settings');
       await tester.pumpWidget(const SizedBox());
     });

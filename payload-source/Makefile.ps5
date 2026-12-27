@@ -1,0 +1,15 @@
+# PS5 build (ps5-payload-dev SDK). Loaded with elfldr on port 9021 (etaHEN / kstuff environments).
+# Same timer, pairing, heartbeat and on-screen bill as PS4; "no time = no play" is enforced by
+# freezing the running game (src/freeze_ps5.c) because PS5 has no game-side plugin loader.
+ifndef PS5_PAYLOAD_SDK
+$(error PS5_PAYLOAD_SDK must point to the installed PS5 payload SDK)
+endif
+include $(PS5_PAYLOAD_SDK)/toolchain/prospero.mk
+SOURCES = src/main.c src/core.c src/json.c src/http.c src/platform.c src/gate.c src/input_gate.c src/freeze_ps5.c
+.PHONY: all clean
+all: build/ps5/playtime_guard_ps5.elf
+build/ps5/playtime_guard_ps5.elf: $(SOURCES) src/*.h Makefile.ps5
+	mkdir -p build/ps5
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -Werror -DCYBERTIME_PS5 -o $@ $(SOURCES)
+clean:
+	rm -rf build/ps5

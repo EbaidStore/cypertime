@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>محاكي البايلود</title>
+<style>
+  body { margin:0; font-family: ui-monospace, Menlo, monospace; background:#08111d; color:#cbd5e1; font-size:12.5px; }
+  header { padding:12px 14px; background:#0d1a2b; border-bottom:1px solid #1c2c45; display:flex; align-items:center; gap:8px; }
+  header b { color:#fff; font-size:13.5px; }
+  .dot { width:8px;height:8px;border-radius:50%;background:#10b981;box-shadow:0 0 8px #10b981; }
+  .row { display:flex; justify-content:space-between; padding:6px 14px; border-bottom:1px solid #101d2f; }
+  .k { color:#64748b; }
+  .v { color:#e2e8f0; }
+  .state { padding:10px 14px; display:flex; gap:14px; flex-wrap:wrap; background:#0b1626; }
+  .pill { padding:3px 9px; border-radius:20px; background:#132238; color:#93c5fd; font-size:11.5px; }
+  .pill.on { background:#0f3a2c; color:#6ee7b7; }
+  .pill.lock { background:#3a2410; color:#fcd34d; }
+  #log { padding:8px 0; }
+  .line { padding:4px 14px; display:flex; gap:8px; border-bottom:1px dashed #101d2f; }
+  .t { color:#475569; min-width:52px; }
+  .type { color:#6ee7b7; min-width:110px; }
+  .detail { color:#94a3b8; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .beat { color:#f59e0b; }
+</style>
+</head>
+<body>
+<header><span class="dot"></span><b>payload_sim.py</b><span style="color:#64748b">PS4-SIM · 34288 · PROTOCOL v1</span></header>
+<div class="state">
+  <span class="pill" id="state">state</span>
+  <span class="pill" id="lock">pad</span>
+  <span class="pill" id="remain">remaining</span>
+  <span class="pill" id="lease">lease</span>
+  <span class="pill" id="beats">heartbeats 0</span>
+</div>
+<div id="log"></div>
+<script>
+const TOKEN = new URLSearchParams(location.search).get('token') || '';
+const SIM = 'http://127.0.0.1:34288';
+let beats = 0, last = -1;
+async function tick() {
+  try {
+    const st = await (await fetch(SIM + '/api/status', { headers: { Authorization: 'Bearer ' + TOKEN } })).json();
+    const j = await (await fetch(SIM + '/api/journal', { headers: { Authorization: 'Bearer ' + TOKEN } })).json();
+    document.getElementById('state').textContent = 'state: ' + st.state;
+    document.getElementById('state').className = 'pill' + (st.state === 'running' ? ' on' : '');
+    document.getElementById('lock').textContent = st.lockInput ? 'pad: LOCKED' : 'pad: free';
+    document.getElementById('lock').className = 'pill' + (st.lockInput ? ' lock' : '');
+    document.getElementById('remain').textContent = 'remaining: ' + Math.max(0, Math.round(st.remainingSeconds)) + 's';
+    document.getElementById('lease').textContent = 'lease: ' + st.leaseRemainingSeconds + 's';
+    beats++;
+    document.getElementById('beats').textContent = 'heartbeats ' + beats;
+    const log = document.getElementById('log');
+    const rows = (j.journal || []).slice().reverse();
+    if (rows.length !== last) {
+      last = rows.length;
+      log.innerHTML = rows.map(r =>
+        `<div class="line"><span class="t">${new Date(r.ts * 1000).toLocaleTimeString('en-GB')}</span>` +
+        `<span class="type">${r.type}</span><span class="detail">${r.detail || ''}</span></div>`).join('');
+    }
+  } catch (e) {
+    document.getElementById('state').textContent = 'simulator offline';
+  }
+}
+tick(); setInterval(tick, 700);
+</script>
+</body>
+</html>

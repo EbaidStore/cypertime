@@ -24,9 +24,15 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   final joinCode = TextEditingController();
   String entry = 'login';
   int filter = 0;
+  bool pictureLayout = false;
+  final Set<dynamic> _starting = {};
   Map<String, dynamic>? summary;
   final storage = const FlutterSecureStorage();
   late final syncCache = SyncCache(storage);
+  // Offline-first: one controller holds the persistent op-queue + online/pending/failed state,
+  // shared by every screen so mutations survive the local server being unreachable and replay
+  // in order (idempotent) when it returns. The status banner listens to its notifiers.
+  late final sync = SyncController(allowReplay: (op) => op.method == 'POST' && RegExp(r'^/api/sessions/\d+/items$').hasMatch(op.path));
   ShopApi? api;
   Map<String, dynamic>? profile;
   List<Map<String, dynamic>> devices = [];
@@ -44,6 +50,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   Timer? timer;
   int ticks = 0;
   int generation = 0;
+  int boardRevision = 0;
   // Server discovery: the address is found automatically; typing it is an advanced option only.
   late final locator = ServerLocator(storage);
   Map<String, dynamic>? license;
@@ -55,6 +62,9 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(syncCache.load());
+    unawaited(restoreLayout());
+    // Surface how many offline ops are waiting/failed as soon as the app opens.
+    unawaited(sync.refreshCounts());
     unawaited(restore().then((_) {
       if (api != null) return null;
       // Under `flutter test` the LAN discovery scan never completes and its spinner would stop
@@ -67,8 +77,15 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     if (!_inTest) {
       timer = Timer.periodic(const Duration(seconds: 1), (_) {
         if (!mounted || !foreground || api == null) return;
-        setState(() {});
-        if (ticks % 10 == 0) unawaited(refresh());
+        // Only repaint the live clock when a session is actually counting down.
+        // When every device is idle/paused/open-time there is nothing to tick, so we
+        // skip the per-second full board rebuild and save CPU/battery while the shop is quiet.
+        final counting = devices.any((d) {
+          final s = d['session'];
+          return s is Map && s['state'] == 'running';
+        });
+        if (counting) setState(() {});
+        if (ticks % 5 == 0) unawaited(refresh());
         if (ticks % 15 == 0) unawaited(reportLocalStatus());
         ticks++;
       });
@@ -99,6 +116,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     timer?.cancel();
     _sirenStop?.cancel();
     _siren?.dispose();
+    sync.dispose();
     server.dispose();
     username.dispose();
     password.dispose();
@@ -434,12 +452,14 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   Future<void> refresh() async {
     final client = api;
     final guard = generation;
+    final revision = boardRevision;
     if (!mounted || refreshing || client == null) return;
     setState(() => refreshing = true);
     try {
       final me = await client.request('/api/auth/me') as Map<String, dynamic>;
       final rows = (await client.request('/api/devices') as List)
           .cast<Map<String, dynamic>>();
+      final sampleAt = DateTime.now();
       if (!mounted || generation != guard) return;
       Map<String, dynamic>? stats;
       try {
@@ -465,14 +485,17 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         summary = stats;
         license = lic;
         profile = me;
-        devices = rows;
+        if (revision == boardRevision) devices = rows;
         alarms = openAlarms;
         savedAt = now;
-        validatedAt = now;
+        if (revision == boardRevision) validatedAt = sampleAt;
         stale = false;
         error = null;
       });
       handleAlarms();
+      // A successful refresh proves the server is reachable → drain any queued offline ops
+      // (in order, idempotent). markOnline flips the banner and replays the queue.
+      unawaited(sync.markOnline(client));
       // Keep the offline mirror (devices, café menu, settings, customers) warm for when the net drops.
       unawaited(syncCache.pull(client));
       // Cache only fields this preview displays; never store payload tokens or billing records.
@@ -484,6 +507,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
               if (r['session'] case final Map session)
                 'session': {
                   for (final k in [
+                    'id', 'openTime', 'elapsedSeconds', 'rateBaseCharge', 'rateFromElapsed', 'timeCharge', 'itemsTotal', 'playLabel',
                     'state',
                     'remainingSeconds',
                     'plannedMinutes',
@@ -637,14 +661,27 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
             )
           : null,
       body: SafeArea(
-        child: deskConsole
-            ? desktopConsole(colors)
-            : Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 540),
-                  child: connected ? board(colors) : loginForm(colors),
-                ),
+        child: Column(
+          children: [
+            // Live connection + sync status: shows "شغّال أوفلاين", pending and failed
+            // counts, and a "مزامنة الآن" retry. Hidden entirely while online with nothing queued.
+            if (connected && api != null)
+              SyncStatusBanner(
+                controller: sync,
+                onRetry: () => sync.sync(api!),
               ),
+            Expanded(
+              child: deskConsole
+                  ? desktopConsole(colors)
+                  : Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 540),
+                        child: connected ? board(colors) : loginForm(colors),
+                      ),
+                    ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -896,17 +933,30 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                     ? 'متصل بسيرفر المحل'
                     : 'مالقيناش سيرفر المحل على الواي فاي',
                 style: const TextStyle(fontSize: 13),
+                overflow: TextOverflow.ellipsis,
               ),
             ),
-            if (!searching && !found)
-              TextButton(onPressed: locate, child: const Text('دوّر تاني')),
-            if (!kIsWeb)
-              TextButton(
-                onPressed: () => setState(() => advanced = !advanced),
-                child: Text(advanced ? 'إخفاء' : 'إعداد متقدم'),
-              ),
           ],
         ),
+        // Actions sit on their own wrapping line so the status row can never
+        // overflow on narrow phones (icon + text only above).
+        if ((!searching && !found) || !kIsWeb)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: Wrap(
+              spacing: 4,
+              children: [
+                if (!searching && !found)
+                  TextButton(
+                      onPressed: locate, child: const Text('دوّر تاني')),
+                if (!kIsWeb)
+                  TextButton(
+                    onPressed: () => setState(() => advanced = !advanced),
+                    child: Text(advanced ? 'إخفاء' : 'إعداد متقدم'),
+                  ),
+              ],
+            ),
+          ),
         if (advanced) ...[
           const SizedBox(height: 6),
           TextField(
@@ -931,9 +981,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final session = row['session'] as Map?;
     final running = session?['state'] == 'running';
     final original = (session?['remainingSeconds'] as num?)?.toInt() ?? 0;
-    final elapsed = (!old && running && validatedAt != null)
-        ? DateTime.now().difference(validatedAt!).inSeconds.clamp(0, 25)
-        : 0;
+    final elapsed = running ? boardDrift(old) : 0;
     final secs = (original - elapsed).clamp(0, 999999).toInt();
     final offline = row['online'] != true;
     final openTime = session?['openTime'] == true;
@@ -1238,6 +1286,30 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> restoreLayout() async {
+    try {
+      final value = await storage.read(key: 'cybertime-device-layout');
+      if (mounted && value != null) setState(() => pictureLayout = value == 'pictures');
+    } catch (_) {}
+  }
+
+  Widget layoutPicker() => PopupMenuButton<bool>(
+    tooltip: 'شكل عرض الأجهزة',
+    icon: Icon(pictureLayout ? Icons.image_outlined : Icons.grid_view),
+    initialValue: pictureLayout,
+    onSelected: (value) async {
+      setState(() => pictureLayout = value);
+      try { await storage.write(key: 'cybertime-device-layout', value: value ? 'pictures' : 'names'); } catch (_) {}
+    },
+    itemBuilder: (_) => const [
+      PopupMenuItem(value: false, child: Text('عرض بالأسماء')),
+      PopupMenuItem(value: true, child: Text('عرض بصور الأجهزة')),
+    ],
+  );
+
+  int boardDrift(bool old) => old || validatedAt == null ? 0 :
+      DateTime.now().difference(validatedAt!).inSeconds.clamp(0, 300).toInt();
+
   Widget consoleToolbar(ColorScheme colors) {
     return Row(
       children: [
@@ -1262,6 +1334,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
             ),
           ),
         const Spacer(),
+        layoutPicker(),
         OutlinedButton.icon(
           onPressed: refreshing ? null : refresh,
           icon: const Icon(Icons.refresh, size: 18),
@@ -1340,6 +1413,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final canStart = row['online'] == true || row['isVirtual'] == true;
     final sid = (session?['id'] as num?)?.toInt();
     final openTime = session?['openTime'] == true;
+    final bill = liveSession(session, boardDrift(old));
     // Active (running/ending) cards glow in their status colour; idle/offline stay calm.
     final lively = session != null && row['online'] == true;
     return Container(
@@ -1425,10 +1499,11 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
               ),
             ],
           ),
+          if (pictureLayout) DeviceArtwork(type: row['type']?.toString()),
           const SizedBox(height: 16),
           Center(
             child: RingClock(
-              seconds: session == null || openTime ? null : st.secs,
+              seconds: session == null ? null : openTime ? bill.elapsed : bill.remaining,
               fraction: session == null
                   ? (st.idle ? 1 : 0)
                   : openTime
@@ -1442,9 +1517,8 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
               diameter: 128,
               centerText: session == null
                   ? (st.idle ? 'متاح' : 'مش متصل')
-                  : openTime
-                  ? 'وقت مفتوح'
                   : null,
+              label: openTime ? 'وقت مفتوح' : null,
             ),
           ),
           const SizedBox(height: 16),
@@ -1457,7 +1531,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
               const Spacer(),
               if (session != null)
                 Text(
-                  egpLabel(session['total']),
+                  egpLabel(bill.total),
                   style: TextStyle(
                     fontSize: 17,
                     fontWeight: FontWeight.bold,
@@ -1471,7 +1545,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
             SizedBox(
               height: 46,
               child: FilledButton.icon(
-                onPressed: canStart ? () => startSession(row) : null,
+                onPressed: canStart && !old && !_starting.contains(row['id']) ? () => startSession(row) : null,
                 icon: const Icon(Icons.play_arrow_rounded, size: 22),
                 label: Text(
                   canStart ? 'ابدأ جلسة' : 'مش متصل',
@@ -1678,6 +1752,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                   style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                 ),
               ),
+              layoutPicker(),
               FilledButton.tonalIcon(
                 onPressed: openSearch,
                 icon: const Icon(Icons.wifi_find_outlined, size: 18),
@@ -2203,11 +2278,10 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final session = row['session'] as Map?;
     final running = session?['state'] == 'running';
     final original = (session?['remainingSeconds'] as num?)?.toInt() ?? 0;
-    final elapsed = (!old && running && validatedAt != null)
-        ? DateTime.now().difference(validatedAt!).inSeconds.clamp(0, 25)
-        : 0;
+    final elapsed = running ? boardDrift(old) : 0;
     final secs = (original - elapsed).clamp(0, 999999);
-    final secsInt = secs.toInt();
+    final bill = liveSession(session, boardDrift(old));
+    final secsInt = bill.remaining;
     final offline = row['online'] != true;
     final openTime = session?['openTime'] == true;
     // Low-time warning tiers (ignored for open-time sessions, which have no end).
@@ -2304,6 +2378,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                   ),
                 ],
               ),
+              if (pictureLayout) DeviceArtwork(type: row['type']?.toString()),
               const SizedBox(height: 6),
               Align(
                 alignment: AlignmentDirectional.centerStart,
@@ -2317,7 +2392,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
               const SizedBox(height: 8),
               Center(
                 child: CountdownTiles(
-                  seconds: session == null ? null : secsInt,
+                  seconds: session == null ? null : openTime ? bill.elapsed : secsInt,
                   size: 52,
                   tone: session == null ? 5 : tone,
                 ),
@@ -2328,14 +2403,14 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                     ? 'جاهز لبداية جلسة'
                     : old
                     ? 'وقت آخر تحديث'
-                    : 'باقي من الوقت',
+                    : openTime ? 'الوقت المستهلك' : 'باقي من الوقت',
                 textAlign: TextAlign.center,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontSize: 10),
               ),
               const SizedBox(height: 7),
-              LinearProgressIndicator(
+              if (!openTime) LinearProgressIndicator(
                 value: progress,
                 minHeight: 5,
                 borderRadius: BorderRadius.circular(10),
@@ -2349,6 +2424,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                 style: const TextStyle(fontSize: 10),
               ),
               const SizedBox(height: 7),
+              if (session != null) Text(egpLabel(bill.total), textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.bold)),
               if (session != null)
                 OutlinedButton(
                   onPressed: () => showSession(row, name),
@@ -2360,7 +2436,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                 )
               else
                 FilledButton(
-                  onPressed: canStart ? () => startSession(row) : null,
+                  onPressed: canStart && !old && !_starting.contains(row['id']) ? () => startSession(row) : null,
                   style: FilledButton.styleFrom(
                     minimumSize: compactButtonSize,
                     padding: compactButtonPadding,
@@ -2403,11 +2479,18 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final client = api;
     if (client == null) return null;
     try {
-      final res = await client.request(path, body: body, method: method);
+      // Route through the offline queue: if the local server is unreachable the op is
+      // persisted (not lost) and replayed in order when it returns; the server dedupes by
+      // requestId so a replay can never double-charge or double-start.
+      final res =
+          await sync.mutate(client, path, body: body, method: method, label: path, queueWhenOffline: false);
       unawaited(refresh());
       return res is Map<String, dynamic> ? res : <String, dynamic>{'ok': true};
-    } on Object catch (e) {
-      snack(e is ApiError ? e.message : 'مقدرناش ننفذ الطلب');
+    } on ApiError catch (e) {
+      snack(e.message);
+      return null;
+    } on Object {
+      snack('مقدرناش ننفذ الطلب');
       return null;
     }
   }
@@ -2423,14 +2506,28 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
       builder: (_) => StartSessionSheet(device: row, canSetRate: isOwner),
     );
     if (request == null || !mounted) return;
-    final res = await call('/api/devices/${row['id']}/session', request);
-    if (res != null) snack('بدأت الجلسة على ${row['name'] ?? 'الجهاز'}');
+    if (_starting.contains(row['id'])) return;
+    setState(() => _starting.add(row['id']));
+    try {
+      final res = await call('/api/devices/${row['id']}/session', request);
+      if (res != null && res['id'] != null) {
+        if (mounted) setState(() {
+          boardRevision++;
+          for (final d in devices) {
+            if (d['id'] == row['id']) d['session'] = res;
+          }
+        });
+        snack('بدأت الجلسة على ${row['name'] ?? 'الجهاز'}');
+      }
+    } finally {
+      if (mounted) setState(() => _starting.remove(row['id']));
+    }
   }
 
   Future<void> showSession(Map<String, dynamic> row, String name) async {
     final client = api;
     final id = ((row['session'] as Map?)?['id'] as num?)?.toInt();
-    if (client == null || id == null) return;
+    if (client == null || id == null || id <= 0) return;
     final changed = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
@@ -2443,6 +2540,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         sessionId: id,
         deviceName: name,
         isOwner: isOwner,
+        sync: sync,
       ),
     );
     if (changed == true) unawaited(refresh());

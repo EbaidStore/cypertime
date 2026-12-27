@@ -16,6 +16,7 @@ class SyncCache {
   final Map<String, Map<String, dynamic>> settings = {};
   final Map<String, Map<String, dynamic>> customers = {};
   DateTime? syncedAt;
+  bool _pulling = false;
 
   List<Map<String, dynamic>> get deviceList => devices.values.toList();
   List<Map<String, dynamic>> get menuList => menu.values.toList();
@@ -49,10 +50,12 @@ class SyncCache {
 
   /// Pull everything changed since the last cursor and merge it in. Returns true on success.
   Future<bool> pull(ShopApi client) async {
+    if (_pulling) return false;
+    _pulling = true;
     try {
       final res = await client.request('/api/sync/pull?since=$cursor');
       if (res is! Map) return false;
-      _merge(devices, res['devices'], 'id');
+      if (res['devices'] is List) { devices.clear(); _merge(devices, res['devices'], 'id'); }
       _merge(menu, res['menu'], 'id');
       _merge(settings, res['settings'], 'key');
       _merge(customers, res['customers'], 'id');
@@ -62,7 +65,7 @@ class SyncCache {
       return true;
     } catch (_) {
       return false; // offline or server down — the existing cache stays valid
-    }
+    } finally { _pulling = false; }
   }
 
   static void _merge(Map<String, Map<String, dynamic>> into, dynamic list, String keyField) {

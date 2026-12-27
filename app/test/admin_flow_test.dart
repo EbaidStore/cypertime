@@ -33,7 +33,7 @@ Future<void> openSettings(WidgetTester tester, FakeState state) async {
   await tester.enterText(find.byType(TextField).at(0), 'demo-owner');
   await tester.enterText(find.byType(TextField).at(1), 'not-a-real-password');
   await tapText(tester, 'دخول');
-  await tapText(tester, 'الإعدادات');
+  await tapText(tester, 'المزيد');
 }
 
 void main() {
@@ -124,7 +124,7 @@ void main() {
     await tester.enterText(find.byType(TextField).at(0), 'ahmed');
     await tester.enterText(find.byType(TextField).at(1), 'not-a-real-password');
     await tapText(tester, 'دخول');
-    await tapText(tester, 'الإعدادات');
+    await tapText(tester, 'المزيد');
     expect(find.text('الموظفين وكود الانضمام'), findsNothing);
     expect(find.text('إدارة الأجهزة'), findsNothing);
     expect(find.text('الاشتراك'), findsOneWidget);

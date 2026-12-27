@@ -1,0 +1,3 @@
+PASS HTTP: health / token auth / private callback / chunked HTTP / pairing / Unicode / heartbeat / timer / unsupported commands / notification simulation / lease event retry
+PASS persistence: secure local token & pairing config / restart idle / no token in logs
+PASS UBSan-instrumented integration run

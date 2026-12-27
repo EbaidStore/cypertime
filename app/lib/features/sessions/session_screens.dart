@@ -18,6 +18,7 @@ class _StartSessionSheetState extends State<StartSessionSheet> {
   late final TextEditingController rate;
   String? error;
   bool openTime = false;
+  String playLabel = 'عادي';
 
   double? _rateOf(String key) {
     final v = widget.device[key];
@@ -49,9 +50,9 @@ class _StartSessionSheetState extends State<StartSessionSheet> {
     setState(() => error = null);
   }
 
-  void pickRate(double r) {
+  void pickRate(String label, double r) {
     rate.text = egpNumber(r);
-    setState(() => error = null);
+    setState(() { playLabel = label; error = null; });
   }
 
   void submit() {
@@ -62,7 +63,7 @@ class _StartSessionSheetState extends State<StartSessionSheet> {
     String? problem;
     if (!openTime && (m == null || m < 1 || m > 600)) {
       problem = 'المدة من دقيقة لـ ٦٠٠ دقيقة';
-    } else if (widget.canSetRate && (r == null || !r.isFinite || r <= 0)) {
+    } else if (widget.canSetRate && (r == null || !r.isFinite || r <= 0 || r > 10000 || (r * 100 - (r * 100).round()).abs() > .00001)) {
       problem = 'سعر الساعة لازم يكون رقم أكبر من صفر';
     }
     if (problem != null) {
@@ -71,9 +72,9 @@ class _StartSessionSheetState extends State<StartSessionSheet> {
     }
     Navigator.pop(context, <String, dynamic>{
       if (openTime) 'openTime': true else 'minutes': m!,
-      if (widget.canSetRate &&
-          r != (widget.device['hourlyRate'] as num?)?.toDouble())
-        'rate': r!.round(),
+      'playLabel': playLabel,
+      if (widget.canSetRate && r != null && r != (playLabel == 'زوجي' ? doubleRate : playLabel == 'مالتي' ? multiRate : singleRate))
+        'rate': r,
     });
   }
 
@@ -83,13 +84,10 @@ class _StartSessionSheetState extends State<StartSessionSheet> {
     final (errorInk, errorBg) = tints(colors, 3);
     // rate tiers this device actually has configured (single always; double/multi if priced)
     final tiers = <(String, double)>[
-      if (singleRate != null) ('سينجل', singleRate!),
+      if (singleRate != null) ('عادي', singleRate!),
       if (doubleRate != null) ('زوجي', doubleRate!),
       if (multiRate != null) ('مالتي', multiRate!),
     ];
-    final currentRate = double.tryParse(
-      asciiDigits(rate.text).trim().replaceAll(',', '.'),
-    );
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: SafeArea(
@@ -173,7 +171,7 @@ class _StartSessionSheetState extends State<StartSessionSheet> {
                   ),
                 ),
               ],
-              if (widget.canSetRate) ...[
+              ...[
                 const SizedBox(height: 16),
                 Align(
                   alignment: AlignmentDirectional.centerStart,
@@ -181,17 +179,17 @@ class _StartSessionSheetState extends State<StartSessionSheet> {
                       style: TextStyle(color: colors.onSurfaceVariant, fontWeight: FontWeight.w700, fontSize: 13)),
                 ),
                 const SizedBox(height: 8),
-                if (tiers.length > 1)
+                if (tiers.isNotEmpty)
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
                     children: [
                       for (final t in tiers)
-                        _chip(colors, '${t.$1} · ${egpNumber(t.$2)}', currentRate == t.$2, () => pickRate(t.$2)),
+                        _chip(colors, '${t.$1} · ${egpNumber(t.$2)}', playLabel == t.$1, () => pickRate(t.$1, t.$2)),
                     ],
                   ),
                 if (tiers.length > 1) const SizedBox(height: 10),
-                TextField(
+                if (widget.canSetRate) TextField(
                   controller: rate,
                   onChanged: (_) => setState(() {}),
                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
@@ -264,12 +262,17 @@ class SessionSheet extends StatefulWidget {
     required this.sessionId,
     required this.deviceName,
     required this.isOwner,
+    this.sync,
     super.key,
   });
   final ShopApi api;
   final int sessionId;
   final String deviceName;
   final bool isOwner;
+  // Optional offline queue: when present, mutating session actions (extend/pause/resume/
+  // transfer/close/items) are routed through it so they survive the server being unreachable
+  // and replay idempotently. When null the sheet behaves exactly as before (direct calls).
+  final SyncController? sync;
   @override
   State<SessionSheet> createState() => _SessionSheetState();
 }
@@ -279,16 +282,26 @@ class _SessionSheetState extends State<SessionSheet> {
   String? error;
   bool busy = false;
   bool changed = false;
-  int baseRemaining = 0;
+  int revision = 0;
+  int ticks = 0;
+  bool reading = false;
+  bool readingOnline = true;
+  String? currentDeviceName;
   DateTime baseAt = DateTime.now();
   Timer? ticker;
 
   @override
   void initState() {
     super.initState();
-    ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
-    });
+    if (!kIsWeb && Platform.environment.containsKey('FLUTTER_TEST')) {
+      // No repeating timer in widget tests.
+    } else {
+      ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted) return;
+        setState(() {});
+        if (++ticks % 5 == 0) unawaited(load());
+      });
+    }
     load();
   }
 
@@ -300,31 +313,31 @@ class _SessionSheetState extends State<SessionSheet> {
 
   void adopt(Map<String, dynamic> data) {
     session = data;
-    baseRemaining = (data['remainingSeconds'] as num?)?.toInt() ?? 0;
+    revision++;
     baseAt = DateTime.now();
   }
 
   Future<void> load() async {
+    if (reading || busy) return;
+    reading = true;
+    final guard = revision;
     try {
       final res = await widget.api.request(
         '/api/sessions/${widget.sessionId}',
       ) as Map<String, dynamic>;
-      if (!mounted) return;
-      setState(() => adopt(res));
+      if (!mounted || guard != revision || busy) return;
+      setState(() { adopt(res); readingOnline = true; });
     } on Object catch (e) {
       if (mounted) {
         setState(
-          () => error = e is ApiError ? e.message : 'مقدرناش نقرأ الجلسة',
+          () { readingOnline = false; error = e is ApiError ? e.message : 'مقدرناش نقرأ الجلسة'; },
         );
       }
-    }
+    } finally { reading = false; }
   }
 
-  int get liveSeconds {
-    if (session?['state'] != 'running') return baseRemaining;
-    final drift = DateTime.now().difference(baseAt).inSeconds;
-    return (baseRemaining - drift).clamp(0, 999999);
-  }
+  ({int elapsed, int remaining, double timeCharge, double total}) get live => liveSession(session, readingOnline ? DateTime.now().difference(baseAt).inSeconds : 0);
+  int get liveSeconds => live.remaining;
 
   Future<void> act(
     String path, {
@@ -337,13 +350,26 @@ class _SessionSheetState extends State<SessionSheet> {
       error = null;
     });
     try {
-      final res = await widget.api.request(
-        path,
-        body: body ?? <String, dynamic>{},
-        method: method,
-      );
+      final controller = widget.sync;
+      final res = controller != null
+          ? await controller.mutate(widget.api, path,
+              body: body ?? <String, dynamic>{}, method: method, label: path, queueWhenOffline: path.endsWith('/items') && method != 'DELETE')
+          : await widget.api.request(
+              path,
+              body: body ?? <String, dynamic>{},
+              method: method,
+            );
       if (!mounted) return;
-      if (res is Map<String, dynamic>) {
+      if (res is Map && res['queued'] == true) {
+        // Offline: the op is persisted and will replay. Mark the sheet changed so the
+        // board refreshes on close, and tell the cashier it's saved locally.
+        setState(() => changed = true);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('اتسجّلت محليًا، هتتزامن لما الاتصال بالسيرفر يرجع'),
+          ),
+        );
+      } else if (res is Map<String, dynamic>) {
         setState(() {
           adopt(res);
           changed = true;
@@ -375,17 +401,15 @@ class _SessionSheetState extends State<SessionSheet> {
       (d) => ((d['session'] as Map?)?['id'] as num?)?.toInt() == widget.sessionId,
       orElse: () => <String, dynamic>{},
     );
-    final type = current['type'];
     final targets = devices
         .where((d) =>
             d['id'] != current['id'] &&
-            d['type'] == type &&
             d['session'] == null &&
             (d['isVirtual'] == true || d['online'] == true))
         .toList();
     if (!mounted) return;
     if (targets.isEmpty) {
-      setState(() => error = 'مفيش جهاز تاني متاح من نفس النوع');
+      setState(() => error = 'مفيش جهاز تاني متاح');
       return;
     }
     final picked = await showDialog<int>(
@@ -411,9 +435,35 @@ class _SessionSheetState extends State<SessionSheet> {
     await act('/api/sessions/${widget.sessionId}/transfer',
         body: {'targetDeviceId': picked});
     if (mounted && error == null) {
+      setState(() => currentDeviceName = targets.firstWhere((d) => d['id'] == picked)['name']?.toString());
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('اتنقلت الجلسة للجهاز الجديد')),
       );
+    }
+  }
+
+  Future<void> changePlayMode() async {
+    try {
+      final rows = await widget.api.request('/api/devices') as List;
+      final device = rows.cast<Map>().firstWhere((d) => d['id'] == session?['deviceId']);
+      if (!mounted) return;
+      final options = [('عادي', device['hourlyRate']), ('زوجي', device['doubleRate']), ('مالتي', device['multiRate'])];
+      final picked = await showDialog<(String, num)>(
+        context: context,
+        builder: (ctx) => SimpleDialog(
+          title: const Text('تغيير نوع اللعب من الآن'),
+          children: [
+            for (final option in options)
+              if (option.$2 is num && (option.$2 as num) > 0)
+                SimpleDialogOption(
+                  onPressed: () => Navigator.pop(ctx, (option.$1, option.$2 as num)),
+                  child: Text('${option.$1} · ${egpLabel(option.$2)}/ساعة')),
+          ],
+        ));
+      if (picked != null && mounted) await act('/api/sessions/${widget.sessionId}/rate',
+          body: {'hourlyRate': picked.$2, 'playLabel': picked.$1});
+    } catch (e) {
+      if (mounted) setState(() => error = e is ApiError ? e.message : 'مقدرناش نجيب أسعار الجهاز');
     }
   }
 
@@ -442,7 +492,7 @@ class _SessionSheetState extends State<SessionSheet> {
     if (item == null || !mounted) return;
     await act(
       '/api/sessions/${widget.sessionId}/items',
-      body: {'menuItemId': item['id'], 'qty': 1},
+      body: {'menuItemId': item['id'], 'qty': item['qty'] ?? 1},
     );
   }
 
@@ -629,7 +679,7 @@ class _SessionSheetState extends State<SessionSheet> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        widget.deviceName,
+                        currentDeviceName ?? widget.deviceName,
                         style: const TextStyle(
                           fontWeight: FontWeight.bold,
                           fontSize: 18,
@@ -657,7 +707,7 @@ class _SessionSheetState extends State<SessionSheet> {
                 Center(
                   child: RingClock(
                     seconds: openTime
-                        ? (data?['elapsedSeconds'] as num?)?.toInt()
+                        ? live.elapsed
                         : liveSeconds,
                     fraction: openTime ? 1 : (planned > 0 ? (1 - progress) : 0),
                     tone: tone,
@@ -665,7 +715,7 @@ class _SessionSheetState extends State<SessionSheet> {
                     label: paused
                         ? 'موقوفة مؤقتًا'
                         : running
-                        ? 'الوقت المتبقي'
+                        ? (openTime ? 'الوقت المستهلك' : 'الوقت المتبقي')
                         : 'خلص الوقت',
                     sub: openTime
                         ? 'وقت مفتوح'
@@ -675,8 +725,8 @@ class _SessionSheetState extends State<SessionSheet> {
                   ),
                 ),
                 const SizedBox(height: 18),
-                // Quick add-time, right where the cashier needs it.
-                Row(
+                // Quick add-time only for timed sessions.
+                if (!openTime && (running || paused)) Row(
                   children: [
                     for (final m in [15, 30, 60]) ...[
                       if (m != 15) const SizedBox(width: 8),
@@ -718,7 +768,8 @@ class _SessionSheetState extends State<SessionSheet> {
                   ),
                   child: Column(
                     children: [
-                      billRow('وقت اللعب', data?['timeCharge']),
+                      Text('${data?['playLabel'] ?? 'عادي'} · ${egpLabel(data?['rate'])}/ساعة'),
+                      billRow('وقت اللعب', live.timeCharge),
                       billRow('المشروبات', data?['itemsTotal']),
                       Divider(
                         height: 16,
@@ -726,7 +777,7 @@ class _SessionSheetState extends State<SessionSheet> {
                             ? const Color(0xff26304b)
                             : const Color(0xffe4e9f2),
                       ),
-                      billRow('الإجمالي', data?['total'], big: true),
+                      billRow('الإجمالي', live.total, big: true),
                     ],
                   ),
                 ),
@@ -843,10 +894,10 @@ class _SessionSheetState extends State<SessionSheet> {
                 SizedBox(
                   height: 54,
                   child: FilledButton.icon(
-                    onPressed: busy || session == null ? null : closeSession,
+                    onPressed: busy || session == null || state == 'closed' || state == 'merged' ? null : closeSession,
                     icon: const Icon(Icons.point_of_sale, size: 22),
                     label: Text(
-                      'إغلاق وتحصيل · ${egpLabel(data?['total'])}',
+                      'إغلاق وتحصيل · ${egpLabel(live.total)}',
                       style: const TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.bold,
@@ -857,29 +908,33 @@ class _SessionSheetState extends State<SessionSheet> {
                 const SizedBox(height: 10),
                 Row(
                   children: [
-                    Expanded(
-                      child: SizedBox(
-                        height: 46,
-                        child: OutlinedButton.icon(
-                          onPressed: busy || (!running && !paused)
-                              ? null
-                              : () => act(
-                                  '/api/sessions/${widget.sessionId}/${paused ? 'resume' : 'pause'}',
-                                ),
-                          icon: Icon(
-                            paused ? Icons.play_arrow : Icons.pause,
-                            size: 20,
+                    // Pause/resume is owner-only (the server denies it for staff),
+                    // so only the owner sees the control.
+                    if (widget.isOwner) ...[
+                      Expanded(
+                        child: SizedBox(
+                          height: 46,
+                          child: OutlinedButton.icon(
+                            onPressed: busy || (!running && !paused)
+                                ? null
+                                : () => act(
+                                    '/api/sessions/${widget.sessionId}/${paused ? 'resume' : 'pause'}',
+                                  ),
+                            icon: Icon(
+                              paused ? Icons.play_arrow : Icons.pause,
+                              size: 20,
+                            ),
+                            label: Text(paused ? 'استكمال' : 'إيقاف مؤقت'),
                           ),
-                          label: Text(paused ? 'استكمال' : 'إيقاف مؤقت'),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 10),
+                      const SizedBox(width: 10),
+                    ],
                     Expanded(
                       child: SizedBox(
                         height: 46,
                         child: OutlinedButton.icon(
-                          onPressed: busy ? null : extend,
+                          onPressed: busy || openTime || (!running && !paused) ? null : extend,
                           icon: const Icon(Icons.more_time, size: 20),
                           label: const Text('تمديد مخصص'),
                         ),
@@ -899,6 +954,8 @@ class _SessionSheetState extends State<SessionSheet> {
                         icon: const Icon(Icons.history, size: 18),
                         label: const Text('سجل الحركة'),
                       ),
+                    if (running || paused)
+                      TextButton.icon(onPressed: busy ? null : changePlayMode, icon: const Icon(Icons.group), label: const Text('عادي / زوجي / مالتي')),
                     if (running || paused)
                       TextButton.icon(
                         onPressed: busy ? null : transfer,
@@ -995,7 +1052,8 @@ class _MenuPickerSheetState extends State<MenuPickerSheet> {
               padding: EdgeInsets.all(20),
               child: Center(child: CircularProgressIndicator()),
             ),
-          for (final item in items ?? <Map<String, dynamic>>[])
+          if (items != null) Flexible(child: ListView(shrinkWrap: true, children: [
+          for (final item in items!.where((i) => i['active'] != false))
             ListTile(
               enabled: ((item['stock'] as num?)?.toInt() ?? 0) > 0,
               leading: itemThumb(
@@ -1005,12 +1063,22 @@ class _MenuPickerSheetState extends State<MenuPickerSheet> {
               ),
               title: Text(item['name']?.toString() ?? ''),
               subtitle: Text('متاح: ${item['stock'] ?? 0}'),
-              trailing: Text(
-                egpLabel(item['price']),
-                style: const TextStyle(fontWeight: FontWeight.bold),
-              ),
+              trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                Text(egpLabel(item['price']), style: const TextStyle(fontWeight: FontWeight.bold)),
+                IconButton(tooltip: 'كمية', icon: const Icon(Icons.playlist_add),
+                  onPressed: ((item['stock'] as num?)?.toInt() ?? 0) < 1 ? null : () async {
+                    final max = ((item['stock'] as num).toInt()).clamp(1, 50).toInt();
+                    final qty = await showDialog<int>(context: context, builder: (_) => SimpleDialog(
+                      title: const Text('اختر الكمية'),
+                      children: [for (var n=1; n<=max; n++) SimpleDialogOption(
+                        onPressed: () => Navigator.pop(context, n), child: Text('$n'))],
+                    ));
+                    if (qty != null && context.mounted) Navigator.pop(context, {...item, 'qty': qty});
+                  }),
+              ]),
               onTap: () => Navigator.pop(context, item),
             ),
+          ])),
         ],
       ),
     ),

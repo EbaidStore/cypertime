@@ -1,0 +1,14 @@
+x86_64
+cc (Debian 14.2.0-19) 14.2.0
+rm -rf build
+mkdir -p build
+cc -O2 -g -std=c11 -Wall -Wextra -Werror src/main.c src/core.c src/json.c src/http.c src/platform.c -o build/playtime-guard-linux-test
+mkdir -p build
+cc -O2 -g -std=c11 -Wall -Wextra -Werror -Isrc tests/core_test.c src/core.c -o build/core-test
+./build/core-test
+PASS core: duration / pause / extension / resume / warnings / expiry / lease loss / renewal / stop
+python3 tests/integration.py
+PASS HTTP: health / token auth / private callback / chunked HTTP / pairing / Unicode / heartbeat / timer / unsupported commands / notification simulation / lease event retry
+PASS persistence: secure local token & pairing config / restart idle / no token in logs
+PS4 conditional branch host syntax-only check:
+PASS host syntax (not PS4 build)

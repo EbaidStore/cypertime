@@ -1,0 +1,20 @@
+mkdir -p build
+cc -O2 -g -std=c11 -Wall -Wextra -Werror src/main.c src/core.c src/json.c src/http.c src/platform.c src/gate.c src/input_gate.c -o build/playtime-guard-linux-test
+./build/core-test
+PASS core: duration / pause / extension / resume / warnings / expiry / lease loss / renewal / stop
+python3 tests/integration.py
+PASS HTTP: health / token auth / private callback / chunked HTTP / pairing / Unicode / heartbeat / timer / unsupported commands / notification simulation / lease event retry
+PASS persistence: secure local token & pairing config / restart idle / no token in logs
+python3 tests/freeze_integration.py
+PASS no session: actual test-game state stays at zero, probe acknowledgement received
+PASS start/pause/extend while paused/resume/close: no reset and no movement while frozen
+PASS lease expired: test-game state freezes and remains frozen
+PASS controller crash: stale grant expires and test-game freezes independently
+PASS reboot and probe loss: restart locked; dead consumer no longer acknowledged
+python3 tests/input_integration.py
+PASS arm/no invoice: frames advance, buttons/axes/triggers/touch filtered, connection metadata stays 1
+PASS start/pause/resume/close: game continues but input toggles; acknowledgement reports lab only
+PASS local lease expiration blocks input
+PASS controller crash fails closed, emergency removal restores input
+
+PASS PS4 payload branch host syntax only; PRX not compiled; shell scripts syntax checked

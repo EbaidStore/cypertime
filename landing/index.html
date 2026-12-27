@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>سيبر تايم — إدارة محلات البلايستيشن والكافيهات</title>
+<meta name="description" content="سيبر تايم: برنامج إدارة محلات البلايستيشن والكافيهات. تحكّم في الأجهزة PS4 و PS5 و PC، وقت اللعب وطلبات الكافيه على فاتورة واحدة، يشتغل محلي وسحابي وأوفلاين." />
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --p1:#9d5cff; --p2:#4f7cff; --p3:#36d1dc;
+    --bg:#090d17; --bg2:#0e1527; --card:#141d33; --card2:#1a2440;
+    --line:#243253; --tx:#eaf0ff; --mut:#9fb0d0; --mut2:#6f80a3;
+    --ok:#36e0a0; --warn:#ffcf5c;
+    --grad:linear-gradient(135deg,var(--p1),var(--p2));
+    --radius:18px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{scroll-behavior:smooth}
+  body{
+    font-family:'Cairo','Segoe UI',Tahoma,system-ui,sans-serif;
+    background:var(--bg); color:var(--tx); line-height:1.7;
+    overflow-x:hidden; -webkit-font-smoothing:antialiased;
+  }
+  a{color:inherit;text-decoration:none}
+  .wrap{max-width:1160px;margin:0 auto;padding:0 20px}
+  .grad-text{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .btn{
+    display:inline-flex;align-items:center;gap:8px;border:0;cursor:pointer;
+    font-family:inherit;font-weight:800;font-size:16px;border-radius:14px;
+    padding:14px 26px;transition:transform .15s ease,box-shadow .2s ease;
+  }
+  .btn-primary{background:var(--grad);color:#fff;box-shadow:0 10px 30px -8px rgba(123,97,255,.6)}
+  .btn-primary:hover{transform:translateY(-2px);box-shadow:0 16px 40px -8px rgba(123,97,255,.75)}
+  .btn-ghost{background:rgba(255,255,255,.06);color:var(--tx);border:1px solid var(--line)}
+  .btn-ghost:hover{background:rgba(255,255,255,.1)}
+  section{padding:84px 0}
+  .eyebrow{display:inline-block;font-weight:800;font-size:13px;letter-spacing:.5px;
+    color:var(--p1);background:rgba(157,92,255,.12);padding:6px 14px;border-radius:999px;margin-bottom:16px}
+  h2.title{font-size:clamp(26px,4vw,40px);font-weight:900;line-height:1.3;margin-bottom:14px}
+  .sub{color:var(--mut);font-size:17px;max-width:620px}
+  .center{text-align:center}
+  .center .sub{margin-inline:auto}
+
+  /* NAV */
+  header{position:sticky;top:0;z-index:50;background:rgba(9,13,23,.78);
+    backdrop-filter:blur(14px);border-bottom:1px solid rgba(255,255,255,.06)}
+  nav{display:flex;align-items:center;gap:18px;height:68px}
+  .logo{display:flex;align-items:center;gap:11px;font-weight:900;font-size:19px}
+  .logo .mark{width:38px;height:38px;border-radius:11px;background:var(--grad);
+    display:grid;place-items:center;font-size:20px;box-shadow:0 6px 18px -6px rgba(123,97,255,.7)}
+  .nav-links{display:flex;gap:26px;margin-inline-start:auto;font-weight:600;color:var(--mut)}
+  .nav-links a:hover{color:var(--tx)}
+  .nav-cta{display:flex;gap:10px;align-items:center}
+  .nav-cta .btn{padding:10px 20px;font-size:15px}
+  .burger{display:none;background:none;border:0;color:var(--tx);font-size:26px;cursor:pointer;margin-inline-start:auto}
+  @media(max-width:860px){.nav-links,.nav-cta .btn-ghost{display:none}.burger{display:block}.nav-cta{margin-inline-start:0}}
+
+  /* HERO */
+  .hero{position:relative;padding:72px 0 60px;overflow:hidden}
+  .hero::before{content:"";position:absolute;inset:0;z-index:-1;
+    background:
+      radial-gradient(60% 50% at 80% 0%,rgba(157,92,255,.22),transparent 60%),
+      radial-gradient(50% 50% at 10% 20%,rgba(79,124,255,.18),transparent 60%);}
+  .hero-grid{display:grid;grid-template-columns:1.05fr .95fr;gap:48px;align-items:center}
+  .hero h1{font-size:clamp(32px,5.2vw,56px);font-weight:900;line-height:1.2;letter-spacing:-.5px}
+  .hero p.lead{color:var(--mut);font-size:19px;margin:18px 0 26px;max-width:540px}
+  .hero-cta{display:flex;gap:14px;flex-wrap:wrap}
+  .hero-note{margin-top:16px;color:var(--mut2);font-size:14px;display:flex;gap:16px;flex-wrap:wrap}
+  .hero-note span{display:flex;align-items:center;gap:6px}
+  .dot{width:7px;height:7px;border-radius:50%;background:var(--ok);display:inline-block}
+  @media(max-width:860px){.hero-grid{grid-template-columns:1fr;gap:34px}.hero p.lead{margin-inline:auto}.hero-cta{justify-content:center}.hero .ht{text-align:center}}
+
+  /* MOCK CASHIER SCREEN */
+  .mock{background:linear-gradient(160deg,var(--card2),var(--card));border:1px solid var(--line);
+    border-radius:22px;padding:16px;box-shadow:0 40px 80px -30px rgba(0,0,0,.7);position:relative}
+  .mock-top{display:flex;align-items:center;gap:7px;padding:4px 6px 12px}
+  .mock-top i{width:11px;height:11px;border-radius:50%;background:#ff5f57;display:inline-block}
+  .mock-top i:nth-child(2){background:#febc2e}.mock-top i:nth-child(3){background:#28c840}
+  .mock-top b{margin-inline-start:auto;font-size:12px;color:var(--mut2);font-weight:600}
+  .dev-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+  .dev{background:var(--bg2);border:1px solid var(--line);border-radius:14px;padding:12px;position:relative}
+  .dev .nm{font-size:12px;color:var(--mut);font-weight:700}
+  .dev .tm{font-size:21px;font-weight:900;margin-top:4px;font-variant-numeric:tabular-nums}
+  .dev .tag{position:absolute;top:10px;left:10px;font-size:10px;font-weight:800;padding:3px 8px;border-radius:999px}
+  .dev.run{border-color:rgba(54,224,160,.4)}.dev.run .tag{background:rgba(54,224,160,.15);color:var(--ok)}.dev.run .tm{color:var(--ok)}
+  .dev.idle .tag{background:rgba(111,128,163,.18);color:var(--mut)}
+  .dev.pause{border-color:rgba(255,207,92,.4)}.dev.pause .tag{background:rgba(255,207,92,.15);color:var(--warn)}.dev.pause .tm{color:var(--warn)}
+  .mock-bill{margin-top:10px;background:var(--bg2);border:1px solid var(--line);border-radius:14px;padding:12px 14px;
+    display:flex;justify-content:space-between;align-items:center}
+  .mock-bill .t{font-size:12px;color:var(--mut)}
+  .mock-bill .v{font-size:22px;font-weight:900}
+  .float{position:absolute;background:var(--card2);border:1px solid var(--line);border-radius:12px;
+    padding:9px 13px;font-size:12px;font-weight:700;display:flex;align-items:center;gap:7px;
+    box-shadow:0 18px 40px -16px rgba(0,0,0,.8)}
+  .float.a{top:-18px;left:-14px;color:var(--ok)}
+  .float.b{bottom:-16px;right:-12px;color:var(--p1)}
+
+  /* STRIP */
+  .strip{border-top:1px solid var(--line);border-bottom:1px solid var(--line);background:var(--bg2)}
+  .strip .wrap{display:flex;flex-wrap:wrap;gap:14px;justify-content:center;padding:22px 20px}
+  .chip{display:flex;align-items:center;gap:9px;font-weight:800;font-size:15px;color:var(--mut);
+    padding:9px 16px;border:1px solid var(--line);border-radius:999px;background:var(--card)}
+  .chip b{color:var(--tx)}
+
+  /* FEATURES */
+  .cards{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:40px}
+  @media(max-width:860px){.cards{grid-template-columns:1fr}}
+  .fcard{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:26px;
+    transition:transform .18s ease,border-color .2s ease}
+  .fcard:hover{transform:translateY(-4px);border-color:rgba(157,92,255,.5)}
+  .fico{width:52px;height:52px;border-radius:14px;display:grid;place-items:center;font-size:25px;margin-bottom:16px;
+    background:rgba(157,92,255,.12);border:1px solid rgba(157,92,255,.25)}
+  .fcard h3{font-size:19px;font-weight:800;margin-bottom:8px}
+  .fcard p{color:var(--mut);font-size:15px}
+
+  /* SPLIT SECTIONS */
+  .split{display:grid;grid-template-columns:1fr 1fr;gap:48px;align-items:center}
+  @media(max-width:860px){.split{grid-template-columns:1fr;gap:30px}}
+  .list{margin-top:22px;display:flex;flex-direction:column;gap:14px}
+  .li{display:flex;gap:13px;align-items:flex-start}
+  .li .ic{flex:0 0 26px;width:26px;height:26px;border-radius:8px;background:rgba(54,224,160,.14);
+    color:var(--ok);display:grid;place-items:center;font-size:15px;font-weight:900;margin-top:3px}
+  .li b{display:block;font-weight:800;font-size:16px}
+  .li span{color:var(--mut);font-size:14px}
+  .panel{background:linear-gradient(160deg,var(--card2),var(--card));border:1px solid var(--line);
+    border-radius:22px;padding:30px;box-shadow:0 30px 60px -30px rgba(0,0,0,.6)}
+
+  /* TV OVERLAY MOCK */
+  .tv{aspect-ratio:16/10;border-radius:16px;position:relative;overflow:hidden;
+    background:linear-gradient(135deg,#1b2b4d,#0c1424);border:1px solid var(--line)}
+  .tv::after{content:"🎮";position:absolute;inset:0;display:grid;place-items:center;font-size:90px;opacity:.12}
+  .tv-card{position:absolute;inset:auto 18px 18px auto;background:rgba(9,13,23,.86);
+    border:1px solid rgba(157,92,255,.5);border-radius:14px;padding:16px 18px;min-width:190px;backdrop-filter:blur(6px)}
+  .tv-card .l{font-size:12px;color:var(--mut)}
+  .tv-card .big{font-size:30px;font-weight:900;color:#fff;font-variant-numeric:tabular-nums;margin:3px 0}
+  .tv-card .r{font-size:13px;color:var(--p1);font-weight:800}
+  .tv-lock{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    text-align:center;background:rgba(9,13,23,.55);backdrop-filter:blur(2px)}
+  /* real on-screen overlay images, framed like a TV */
+  .shot{border-radius:14px;padding:22px;background:linear-gradient(135deg,#16284a,#0a1220);
+    border:1px solid var(--line);display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden}
+  .shot::before{content:"🎮";position:absolute;inset:0;display:grid;place-items:center;font-size:120px;opacity:.07}
+  .shot img{max-width:100%;height:auto;border-radius:10px;box-shadow:0 20px 50px -20px rgba(0,0,0,.8);position:relative}
+
+  /* PRICING */
+  .prices{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:40px;align-items:stretch}
+  @media(max-width:860px){.prices{grid-template-columns:1fr;max-width:420px;margin-inline:auto}}
+  .price{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:30px 26px;display:flex;flex-direction:column}
+  .price.best{border-color:transparent;background:
+     linear-gradient(var(--card),var(--card)) padding-box,var(--grad) border-box;border:2px solid transparent;position:relative}
+  .price.best::before{content:"الأكثر طلباً";position:absolute;top:-13px;inset-inline-start:50%;transform:translateX(50%);
+    background:var(--grad);color:#fff;font-size:12px;font-weight:800;padding:5px 16px;border-radius:999px}
+  .price .pn{font-weight:800;font-size:17px;color:var(--mut)}
+  .price .pv{font-size:40px;font-weight:900;margin:10px 0 2px}
+  .price .pv small{font-size:15px;color:var(--mut);font-weight:700}
+  .price .pd{color:var(--mut2);font-size:13px;margin-bottom:18px}
+  .price ul{list-style:none;display:flex;flex-direction:column;gap:11px;margin-bottom:24px;flex:1}
+  .price li{display:flex;gap:9px;align-items:center;font-size:14px;color:var(--mut)}
+  .price li::before{content:"✓";color:var(--ok);font-weight:900}
+  .price .btn{justify-content:center;width:100%}
+
+  /* USE CASES */
+  .uses{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:40px}
+  @media(max-width:860px){.uses{grid-template-columns:1fr}}
+  .use{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:26px;text-align:center}
+  .use .e{font-size:40px;margin-bottom:12px}
+  .use h4{font-size:18px;font-weight:800;margin-bottom:6px}
+  .use p{color:var(--mut);font-size:14px}
+
+  /* FAQ */
+  .faq{max-width:760px;margin:40px auto 0}
+  details{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:4px 20px;margin-bottom:12px}
+  summary{cursor:pointer;font-weight:800;font-size:16px;padding:16px 0;list-style:none;display:flex;justify-content:space-between;align-items:center}
+  summary::-webkit-details-marker{display:none}
+  summary::after{content:"+";font-size:24px;color:var(--p1);font-weight:400}
+  details[open] summary::after{content:"–"}
+  details p{color:var(--mut);padding:0 0 18px;font-size:15px}
+
+  /* CTA BAND */
+  .band{background:var(--grad);border-radius:26px;padding:50px 40px;text-align:center;position:relative;overflow:hidden}
+  .band::before{content:"";position:absolute;inset:0;background:radial-gradient(60% 120% at 50% 0%,rgba(255,255,255,.18),transparent)}
+  .band h2{font-size:clamp(24px,4vw,36px);font-weight:900;color:#fff;position:relative}
+  .band p{color:rgba(255,255,255,.9);margin:12px auto 24px;max-width:500px;position:relative}
+  .band .btn{background:#fff;color:#2a1a5e;position:relative}
+
+  /* FOOTER */
+  footer{border-top:1px solid var(--line);background:var(--bg2);padding:54px 0 30px;margin-top:0}
+  .fgrid{display:grid;grid-template-columns:1.4fr 1fr 1fr 1fr;gap:30px}
+  @media(max-width:860px){.fgrid{grid-template-columns:1fr 1fr}}
+  .fcol h5{font-size:14px;font-weight:800;margin-bottom:14px;color:var(--tx)}
+  .fcol a{display:block;color:var(--mut);font-size:14px;margin-bottom:10px}
+  .fcol a:hover{color:var(--tx)}
+  .fcol p{color:var(--mut);font-size:14px}
+  .fbot{border-top:1px solid var(--line);margin-top:34px;padding-top:22px;color:var(--mut2);font-size:13px;
+    display:flex;justify-content:space-between;flex-wrap:wrap;gap:10px}
+  .showcase-frame{margin-top:38px;border-radius:18px;padding:12px;background:linear-gradient(160deg,var(--card2),var(--card));
+    border:1px solid var(--line);box-shadow:0 50px 90px -40px rgba(0,0,0,.8)}
+  .showcase-frame img{width:100%;height:auto;border-radius:12px;display:block}
+  .dl-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:40px}
+  @media(max-width:860px){.dl-grid{grid-template-columns:1fr;max-width:420px;margin-inline:auto}}
+  .dl-card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:30px 24px;
+    display:flex;flex-direction:column;align-items:center;gap:8px;transition:transform .18s ease,border-color .2s ease}
+  .dl-card:hover{transform:translateY(-4px);border-color:rgba(157,92,255,.5)}
+  .dl-ic{font-size:44px}
+  .dl-t{font-size:19px;font-weight:800}
+  .dl-s{color:var(--mut);font-size:13px;margin-bottom:14px}
+  .dl-btn{margin-top:auto;background:var(--grad);color:#fff;font-weight:800;padding:11px 24px;border-radius:12px;font-size:15px}
+  .reveal{opacity:0;transform:translateY(22px);transition:opacity .6s ease,transform .6s ease}
+  .reveal.in{opacity:1;transform:none}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap">
+    <nav>
+      <a class="logo" href="#"><span class="mark">🎮</span> سيبر تايم</a>
+      <div class="nav-links">
+        <a href="#showcase">البرنامج</a>
+        <a href="#features">المميزات</a>
+        <a href="#download">تحميل</a>
+        <a href="#control">التحكم</a>
+        <a href="#security">الأمان</a>
+        <a href="#pricing">الأسعار</a>
+        <a href="#faq">الأسئلة</a>
+      </div>
+      <div class="nav-cta">
+        <a class="btn btn-ghost" href="/dashboard">دخول</a>
+        <a class="btn btn-primary" href="/dashboard">ابدأ مجاناً</a>
+      </div>
+      <button class="burger" onclick="document.querySelector('.nav-links').classList.toggle('open');this.closest('nav').querySelectorAll('.nav-links a').forEach(a=>a.style.display='block')">☰</button>
+    </nav>
+  </div>
+</header>
+
+<!-- HERO -->
+<section class="hero">
+  <div class="wrap hero-grid">
+    <div class="ht">
+      <span class="eyebrow">إدارة محلات البلايستيشن والكافيهات</span>
+      <h1>وقت اللعب وطلبات الكافيه<br><span class="grad-text">على فاتورة واحدة</span></h1>
+      <p class="lead">سيبر تايم بيتحكّم في أجهزة PS4 و PS5 و الكمبيوتر، يحسب وقت اللعب تلقائي، ويضيف طلبات الكافيه على نفس الفاتورة — يشتغل محلي على الشبكة وسحابي من أي مكان.</p>
+      <div class="hero-cta">
+        <a class="btn btn-primary" href="/dashboard">جرّب مجاناً · 14 يوم</a>
+        <a class="btn btn-ghost" href="#download">تحميل التطبيق</a>
+      </div>
+      <div class="hero-note">
+        <span><span class="dot"></span> من غير رسوم على كل جهاز</span>
+        <span><span class="dot"></span> يشتغل أوفلاين</span>
+        <span><span class="dot"></span> دعم فني بالعربي</span>
+      </div>
+    </div>
+    <div class="mock">
+      <div class="float a">● لايف الآن</div>
+      <div class="float b">💳 الفاتورة على شاشة الجهاز</div>
+      <div class="mock-top"><i></i><i></i><i></i><b>شاشة الكاشير — سيبر تايم</b></div>
+      <div class="dev-grid">
+        <div class="dev run"><span class="tag">لعب</span><div class="nm">PS5-01</div><div class="tm">00:42</div></div>
+        <div class="dev run"><span class="tag">لعب</span><div class="nm">PS4-03</div><div class="tm">01:15</div></div>
+        <div class="dev pause"><span class="tag">متوقف</span><div class="nm">PS4-02</div><div class="tm">00:08</div></div>
+        <div class="dev idle"><span class="tag">فاضي</span><div class="nm">PC-01</div><div class="tm">—</div></div>
+        <div class="dev run"><span class="tag">لعب</span><div class="nm">PS5-02</div><div class="tm">02:30</div></div>
+        <div class="dev idle"><span class="tag">فاضي</span><div class="nm">PS4-01</div><div class="tm">—</div></div>
+      </div>
+      <div class="mock-bill"><span class="t">إجمالي الشيفت الحالي</span><span class="v grad-text">١٬٢٤٠ ج</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- STRIP -->
+<div class="strip">
+  <div class="wrap">
+    <div class="chip">🎮 <b>PS4</b> · <b>PS5</b></div>
+    <div class="chip">💻 <b>كمبيوتر</b></div>
+    <div class="chip">☕ <b>كافيه ومخزون</b></div>
+    <div class="chip">📡 <b>محلي + سحابي</b></div>
+    <div class="chip">🔌 <b>أوفلاين</b></div>
+    <div class="chip">📱 <b>أندرويد + ويندوز</b></div>
+  </div>
+</div>
+
+<!-- SHOWCASE -->
+<section id="showcase" class="center">
+  <div class="wrap">
+    <span class="eyebrow">شكل البرنامج</span>
+    <h2 class="title">شاشة الكاشير — كل أجهزتك قدّامك</h2>
+    <p class="sub">تابع كل جهاز: شغّال ولا فاضي، الوقت المتبقي، والحساب لحظة بلحظة.</p>
+    <div class="showcase-frame">
+      <img src="img/cashier.png" alt="شاشة كاشير سيبر تايم: شبكة الأجهزة بالوقت والحساب والإيراد" loading="lazy">
+    </div>
+  </div>
+</section>
+
+<!-- FEATURES -->
+<section id="features">
+  <div class="wrap center">
+    <span class="eyebrow">كل اللي محلك محتاجه</span>
+    <h2 class="title">مميزات مصممة لمحلات الألعاب المصرية</h2>
+    <p class="sub">من التحكم في الأجهزة لحد حساب الإيراد والشيفتات — كله في مكان واحد.</p>
+  </div>
+  <div class="wrap">
+    <div class="cards">
+      <div class="fcard reveal"><div class="fico">🎮</div><h3>تحكّم في الأجهزة</h3><p>شغّل وأوقف PS4 و PS5 والكمبيوتر من الكاشير، مع حساب الوقت والسعر تلقائي، وأوضاع لعب حسب عدد الدراعات.</p></div>
+      <div class="fcard reveal"><div class="fico">💳</div><h3>الفاتورة على الشاشة</h3><p>الوقت المتبقي والمبلغ يظهروا على شاشة البلايستيشن نفسها، فالزبون شايف حسابه أول بأول.</p></div>
+      <div class="fcard reveal"><div class="fico">🔎</div><h3>بحث تلقائي عن الأجهزة</h3><p>البرنامج بيلاقي البلايستيشن على الشبكة لوحده ويربطه — من غير ما تكتب أي عنوان IP يدوي.</p></div>
+      <div class="fcard reveal"><div class="fico">☕</div><h3>الكافيه والمخزون</h3><p>زوّد طلبات المشروبات والأكل على فاتورة الجهاز، مع خصم المخزون تلقائي وتنبيه النواقص.</p></div>
+      <div class="fcard reveal"><div class="fico">🧾</div><h3>الشيفتات والإيراد</h3><p>افتح وأقفل الشيفت بجرد الكاش، وشوف إيراد اليوم والشهر وتقارير مفصّلة لحظة بلحظة.</p></div>
+      <div class="fcard reveal"><div class="fico">👥</div><h3>العملاء والعضويات</h3><p>سجّل عملاءك، اعمل رصيد ومحفظة وعروض وخصومات مجدولة لأوقات الذروة.</p></div>
+      <div class="fcard reveal"><div class="fico">☁️</div><h3>لوحة المالك السحابية</h3><p>تابع المبيعات والفواتير المفتوحة من الموبايل أو أي متصفح — وانت برّه المحل.</p></div>
+      <div class="fcard reveal"><div class="fico">🔌</div><h3>يشتغل أوفلاين</h3><p>النت قطع؟ الكاشير يفضل شغّال عادي، ويزامن البيانات تلقائي أول ما النت يرجع.</p></div>
+      <div class="fcard reveal"><div class="fico">👔</div><h3>الموظفين والصلاحيات</h3><p>حدد صلاحيات كل موظف، وتابع حركة كل شيفت ومرتبات الموظفين من مكان واحد.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- DEVICE CONTROL -->
+<section id="control" style="background:var(--bg2);border-block:1px solid var(--line)">
+  <div class="wrap split">
+    <div>
+      <span class="eyebrow">التحكم في الأجهزة</span>
+      <h2 class="title">تحكّم كامل في كل جهاز من الكاشير</h2>
+      <p class="sub">سيبر تايم بيوصل بالأجهزة على شبكتك ويديك تحكّم فوري — من غير ما تقوم من مكانك.</p>
+      <div class="list">
+        <div class="li"><span class="ic">✓</span><div><b>PS4 و PS5</b><span>تشغيل وإيقاف وحساب الوقت، وأوضاع لعب حسب عدد الدراعات.</span></div></div>
+        <div class="li"><span class="ic">✓</span><div><b>الكمبيوتر</b><span>قفل وفتح جهاز الكمبيوتر وربطه بنفس نظام الوقت والفواتير.</span></div></div>
+        <div class="li"><span class="ic">✓</span><div><b>ربط تلقائي بضغطة</b><span>البرنامج بيلاقي الجهاز ويجهّزه لوحده، من غير إعدادات معقدة.</span></div></div>
+        <div class="li"><span class="ic">✓</span><div><b>تنبيه الوقت الزائد</b><span>لو جهاز اشتغل بره النظام، البرنامج ينبّهك فوراً.</span></div></div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="shot"><img src="img/overlay-paid.png" alt="فاتورة سيبر تايم على شاشة البلايستيشن: وقت اللعب والطلبات والإجمالي" loading="lazy"></div>
+      <p style="color:var(--mut);font-size:13px;margin-top:14px;text-align:center">صورة حقيقية — الفاتورة والوقت بيظهروا على شاشة اللعب نفسها</p>
+    </div>
+  </div>
+</section>
+
+<!-- ANTI-THEFT / TRUST -->
+<section id="security">
+  <div class="wrap split">
+    <div class="panel" style="display:grid;gap:14px">
+      <div class="shot"><img src="img/overlay-idle.png" alt="رسالة على شاشة البلايستيشن: لا يوجد وقت — لفتح الوقت توجّه إلى الكاشير" loading="lazy"></div>
+      <div class="shot"><img src="img/overlay-due.png" alt="فاتورة على شاشة البلايستيشن: الوقت والطلبات والمطلوب دفعه" loading="lazy"></div>
+      <p style="color:var(--mut);font-size:13px;text-align:center">دي الرسايل الحقيقية اللي بتظهر على شاشة الجهاز — الجهاز مقفول لحد ما الكاشير يبدأ، والفاتورة باينة قدّام الكل</p>
+    </div>
+    <div>
+      <span class="eyebrow">أمان محلك · ضد السرقة</span>
+      <h2 class="title">مفيش جهاز يشتغل من غير ما الكاشير يعرف</h2>
+      <p class="sub">كل جهاز لازم يتفتح من البرنامج، والفاتورة ظاهرة على شاشة اللعب — فمفيش تشغيل سري ولا فلوس بتضيع.</p>
+      <div class="list">
+        <div class="li"><span class="ic">✓</span><div><b>مفيش تشغيل سري</b><span>الجهاز مقفول لحد ما الكاشير يبدأ الوقت — مافيش حد يلعب ببلاش.</span></div></div>
+        <div class="li"><span class="ic">✓</span><div><b>الفاتورة قدّام الكل</b><span>الوقت والمبلغ على شاشة اللعب نفسها، فالزبون والموظف شايفين نفس الرقم.</span></div></div>
+        <div class="li"><span class="ic">✓</span><div><b>تنبيه فوري لأي تلاعب</b><span>لو اتشغّل جهاز بره النظام، البرنامج ينبّهك على طول.</span></div></div>
+        <div class="li"><span class="ic">✓</span><div><b>كل جنيه متسجّل</b><span>كل جلسة وفاتورة متسجّلة ومتزامنة — تراجع إيرادك بالمليم.</span></div></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- LOCAL + CLOUD -->
+<section>
+  <div class="wrap split">
+    <div class="panel" style="display:grid;gap:14px">
+      <div style="display:flex;gap:12px;align-items:center;background:var(--bg2);border:1px solid var(--line);border-radius:14px;padding:16px">
+        <span style="font-size:28px">🏪</span>
+        <div><b style="font-weight:800">محلي — جوّه المحل</b><div style="color:var(--mut);font-size:13px">التحكم في الأجهزة، الفاتورة على الشاشة، والكاشير — كله بيشتغل على شبكتك من غير نت.</div></div>
+      </div>
+      <div style="text-align:center;color:var(--p1);font-size:22px">↕</div>
+      <div style="display:flex;gap:12px;align-items:center;background:var(--bg2);border:1px solid var(--line);border-radius:14px;padding:16px">
+        <span style="font-size:28px">☁️</span>
+        <div><b style="font-weight:800">سحابي — من أي مكان</b><div style="color:var(--mut);font-size:13px">الاشتراك، بيانات المحلات، والتقارير مزامنة على السيرفر وتفتح من الموبايل.</div></div>
+      </div>
+    </div>
+    <div>
+      <span class="eyebrow">محلي وسحابي مع بعض</span>
+      <h2 class="title">أحسن ما في العالمين</h2>
+      <p class="sub">اللي لازم يشتغل بسرعة وجوّه المحل بيشتغل محلي على شبكتك، واللي محتاج تشوفه من برّه بيكون متزامن على السحابة — من غير ما تختار.</p>
+      <div class="list">
+        <div class="li"><span class="ic">✓</span><div><b>سرعة الشبكة المحلية</b><span>التحكم في الأجهزة لحظي من غير انتظار النت.</span></div></div>
+        <div class="li"><span class="ic">✓</span><div><b>أمان بياناتك</b><span>الفواتير والإيراد والشيفتات محفوظة ومتزامنة على السحابة.</span></div></div>
+        <div class="li"><span class="ic">✓</span><div><b>متابعة عن بُعد</b><span>شوف محلك وانت في البيت من لوحة المالك.</span></div></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- DOWNLOAD -->
+<section id="download" class="center">
+  <div class="wrap">
+    <span class="eyebrow">حمّل سيبر تايم</span>
+    <h2 class="title">نزّله على جهازك وابدأ في دقايق</h2>
+    <p class="sub">التطبيق يشتغل على الموبايل والكمبيوتر — نفس الحساب على الكل.</p>
+    <div class="dl-grid">
+      <a class="dl-card" href="/downloads/CyberTime.apk">
+        <div class="dl-ic">🤖</div>
+        <div class="dl-t">أندرويد</div>
+        <div class="dl-s">ملف APK — للموبايل والتابلت</div>
+        <span class="dl-btn">تحميل APK</span>
+      </a>
+      <a class="dl-card" href="/downloads/CyberTime-Windows.zip">
+        <div class="dl-ic">💻</div>
+        <div class="dl-t">كمبيوتر (ويندوز)</div>
+        <div class="dl-s">نسخة سطح المكتب — للكاشير</div>
+        <span class="dl-btn">تحميل للويندوز</span>
+      </a>
+      <a class="dl-card" href="/dashboard">
+        <div class="dl-ic">🌐</div>
+        <div class="dl-t">من المتصفح</div>
+        <div class="dl-s">افتح بدون تحميل — جرّب مجاناً</div>
+        <span class="dl-btn">افتح الآن</span>
+      </a>
+    </div>
+    <p class="center" style="color:var(--mut2);font-size:13px;margin-top:20px">على أندرويد، وقت التثبيت فعّل «السماح من مصادر غير معروفة» أول مرة.</p>
+  </div>
+</section>
+
+<!-- PRICING -->
+<section id="pricing" style="background:var(--bg2);border-block:1px solid var(--line)">
+  <div class="wrap center">
+    <span class="eyebrow">أسعار بسيطة</span>
+    <h2 class="title">اشترك بالخطة اللي تناسبك</h2>
+    <p class="sub">كل الخطط فيها كل المميزات — من غير رسوم إضافية على كل جهاز.</p>
+  </div>
+  <div class="wrap">
+    <div class="prices">
+      <div class="price reveal">
+        <div class="pn">شهري</div>
+        <div class="pv">٣٠٠ <small>ج / شهر</small></div>
+        <div class="pd">مرونة شهر بشهر</div>
+        <ul><li>كل المميزات</li><li>أجهزة غير محدودة</li><li>لوحة مالك سحابية</li><li>دعم فني</li></ul>
+        <a class="btn btn-ghost" href="/dashboard">ابدأ</a>
+      </div>
+      <div class="price best reveal">
+        <div class="pn">٣ شهور</div>
+        <div class="pv">٧٥٠ <small>ج / ٣ شهور</small></div>
+        <div class="pd">وفّر مقارنة بالشهري</div>
+        <ul><li>كل مميزات الشهري</li><li>أجهزة غير محدودة</li><li>أولوية في الدعم</li><li>تحديثات مجانية</li></ul>
+        <a class="btn btn-primary" href="/dashboard">اشترك دلوقتي</a>
+      </div>
+      <div class="price reveal">
+        <div class="pn">سنوي</div>
+        <div class="pv">٢٬٥٠٠ <small>ج / سنة</small></div>
+        <div class="pd">أوفر خطة</div>
+        <ul><li>كل المميزات</li><li>أجهزة غير محدودة</li><li>أولوية قصوى في الدعم</li><li>شهرين هدية تقريباً</li></ul>
+        <a class="btn btn-ghost" href="/dashboard">ابدأ</a>
+      </div>
+    </div>
+    <p class="center" style="color:var(--mut2);font-size:13px;margin-top:22px">تجربة مجانية ١٤ يوم — من غير بطاقة.</p>
+  </div>
+</section>
+
+<!-- USE CASES -->
+<section>
+  <div class="wrap center">
+    <span class="eyebrow">مناسب لكل محل</span>
+    <h2 class="title">مهما كان نوع محلك</h2>
+  </div>
+  <div class="wrap">
+    <div class="uses">
+      <div class="use reveal"><div class="e">🎮</div><h4>صالات البلايستيشن</h4><p>تحكّم في كل الأجهزة، وقت وفواتير دقيقة، والفاتورة على الشاشة.</p></div>
+      <div class="use reveal"><div class="e">☕</div><h4>الكافيهات والجيمنج</h4><p>وقت اللعب وطلبات الكافيه على فاتورة واحدة مع إدارة المخزون.</p></div>
+      <div class="use reveal"><div class="e">🎱</div><h4>صالات البلياردو والمختلطة</h4><p>محل فيه بلايستيشن وكمبيوتر وكافيه؟ سيبر تايم بيدير الكل سوا.</p></div>
+    </div>
+  </div>
+</section>
+
+<!-- FAQ -->
+<section id="faq" style="background:var(--bg2);border-block:1px solid var(--line)">
+  <div class="wrap center">
+    <span class="eyebrow">أسئلة شائعة</span>
+    <h2 class="title">عندك سؤال؟</h2>
+  </div>
+  <div class="wrap faq">
+    <details open><summary>هل محتاج أركّب سيرفر في المحل؟</summary><p>لأ. سيبر تايم بيلاقي أجهزتك على الشبكة ويتحكّم فيها من البرنامج مباشرة، والبيانات المهمة بتتزامن على السحابة. بتشتغل محلي وسحابي في نفس الوقت.</p></details>
+    <details><summary>لو النت قطع، المحل هيقف؟</summary><p>لأ. الكاشير بيكمّل شغل عادي أوفلاين، ويزامن كل الفواتير والبيانات تلقائي أول ما النت يرجع.</p></details>
+    <details><summary>بيشتغل على PS5 ولا PS4 بس؟</summary><p>الاتنين، بالإضافة لأجهزة الكمبيوتر — كلهم من نفس الكاشير.</p></details>
+    <details><summary>في رسوم على كل جهاز؟</summary><p>لأ. الاشتراك ثابت وكل الخطط فيها أجهزة غير محدودة وكل المميزات.</p></details>
+    <details><summary>أقدر أتابع المحل وأنا برّه؟</summary><p>أيوه، من لوحة المالك السحابية على الموبايل أو أي متصفح — تشوف المبيعات والفواتير المفتوحة.</p></details>
+    <details><summary>إزاي أضمن إن مفيش حد بيلعب ببلاش؟</summary><p>الجهاز بيفضل مقفول لحد ما الكاشير يبدأ الوقت من البرنامج، والفاتورة والوقت بيظهروا على شاشة اللعب نفسها. وأي جهاز يشتغل بره النظام بينبّهك فوراً — فكل جلسة متسجّلة وكل جنيه بيتحسب.</p></details>
+  </div>
+</section>
+
+<!-- CTA BAND -->
+<section>
+  <div class="wrap">
+    <div class="band">
+      <h2>جرّب سيبر تايم في محلك دلوقتي</h2>
+      <p>١٤ يوم مجاناً، من غير بطاقة. ظبّط أجهزتك في دقايق وابدأ تحصّل صح.</p>
+      <a class="btn" href="/dashboard">ابدأ مجاناً</a>
+    </div>
+  </div>
+</section>
+
+<!-- FOOTER -->
+<footer>
+  <div class="wrap">
+    <div class="fgrid">
+      <div class="fcol">
+        <a class="logo" href="#" style="margin-bottom:14px"><span class="mark">🎮</span> سيبر تايم</a>
+        <p>نظام إدارة محلات البلايستيشن والكافيهات — تحكّم في الأجهزة، فواتير، وشيفتات، محلي وسحابي.</p>
+      </div>
+      <div class="fcol"><h5>المنتج</h5><a href="#features">المميزات</a><a href="#control">التحكم في الأجهزة</a><a href="#pricing">الأسعار</a><a href="/dashboard">تحميل / دخول</a></div>
+      <div class="fcol"><h5>الحلول</h5><a href="#">صالات البلايستيشن</a><a href="#">الكافيهات</a><a href="#">البلياردو</a></div>
+      <div class="fcol"><h5>الدعم</h5><a href="#faq">الأسئلة الشائعة</a><a href="#">تواصل معنا</a><a href="/dashboard">لوحة المالك</a></div>
+    </div>
+    <div class="fbot">
+      <span>© 2026 سيبر تايم — جميع الحقوق محفوظة.</span>
+      <span>صُنع في مصر 🇪🇬</span>
+    </div>
+  </div>
+</footer>
+
+<script>
+  // reveal on scroll
+  const io=new IntersectionObserver((es)=>{es.forEach(e=>{if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target)}})},{threshold:.15});
+  document.querySelectorAll('.reveal').forEach(el=>io.observe(el));
+</script>
+</body>
+</html>

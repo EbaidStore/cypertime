@@ -4,11 +4,9 @@
 #   - CyberTime-Windows.zip (نسخة محمولة بدون تثبيت)
 # بيفترض ان مشروع Flutter (فولدر app) في جذر المستودع.
 # ملف المثبّت (iss) بيتكتب هنا وقت البناء، فمش لازم يكون موجود في الريبو.
-name: Build Windows
+name: Legacy app-only Windows (manual)
 on:
   workflow_dispatch:
-  push:
-    branches: [ main, master ]
 jobs:
   build-windows:
     runs-on: windows-latest
@@ -36,7 +34,7 @@ jobs:
           if (!(Test-Path "$rel\CyberTime.exe")) { Write-Error "Build output not found at $rel"; exit 1 }
           $iss = @"
           #define MyAppName "CyberTime"
-          #define MyAppVersion "1.6.0"
+          #define MyAppVersion "1.7.1"
           #define MyAppExeName "CyberTime.exe"
           [Setup]
           AppId={{9C4E2A10-7B3D-4F2A-9E55-A1B2C3D4E5F6}

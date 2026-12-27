@@ -1,0 +1,6 @@
+PASS no session: actual test-game state stays at zero, probe acknowledgement received
+PASS start/pause/extend while paused/resume/close: no reset and no movement while frozen
+PASS lease expired: test-game state freezes and remains frozen
+PASS controller crash: stale grant expires and test-game freezes independently
+PASS reboot and probe loss: restart locked; dead consumer no longer acknowledged
+PASS UBSan-instrumented freeze integration test

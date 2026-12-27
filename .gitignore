@@ -1,8 +1,58 @@
+# CyberTime — ملفات مايترفعوش (بناء، أسرار، بيانات محلية)
+
+# ---- أسرار وبيانات محلية (مهم أمنيًا) ----
+*.env
+.env
+**/cybertime.env
+**/keys/
+**/private/
+**/backups/
+*.db
+*.db-shm
+*.db-wal
+*.bak
+appsettings.*.local.json
+secrets.json
+
+# ---- مخرجات بناء .NET ----
+**/bin/
+**/obj/
+**/publish/
+*.dll
+*.pdb
+*.so
+*.dylib
+
+# ---- مخرجات بناء Flutter / Dart / native ----
+build/
+**/build/
 app/build/
-app/.dart_tool/
-app/.flutter-plugins
-app/.flutter-plugins-dependencies
-app/**/ephemeral/
-app/android/.gradle/
+**/.dart_tool/
+**/.flutter-plugins
+**/.flutter-plugins-dependencies
+**/ephemeral/
+app/.gradle/
+**/Pods/
+*.apk
+*.aab
+*.ipa
+
+# ---- الويب المبني (بيتولّد من flutter build web) ----
+**/wwwroot/
+**/wwwroot_demo/
+
+# ---- حزم وأرشيفات ----
+*.zip
+*.tar.gz
+node_modules/
+
+# ملاحظة: ملفات الـPayload بتاعتك (release/payloads, app/assets/payload) **بتتتبّع عمدًا**
+# لأنها أصول منتجك واللازمة لبناء الإنستولر في GitHub Actions. مش بايناري طرف تالت.
+
+# ---- IDE / نظام ----
+.vs/
 .idea/
-*.iml
+.vscode/
+*.user
+.DS_Store
+Thumbs.db
