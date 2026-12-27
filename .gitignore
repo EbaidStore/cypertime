@@ -56,3 +56,11 @@ node_modules/
 *.user
 .DS_Store
 Thumbs.db
+app/build/
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/**/ephemeral/
+app/android/.gradle/
+.idea/
+*.iml

@@ -36,6 +36,15 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   ShopApi? api;
   Map<String, dynamic>? profile;
   List<Map<String, dynamic>> devices = [];
+  // Experimental direct-LAN mode. Always explicitly selected; never a fallback
+  // after the authoritative server rejects a request. The journal is shop-scoped.
+  final Map<int, Map<String, dynamic>> _localSess = {};
+  final List<Map<String, dynamic>> _localInvoices = [];
+  final Set<int> _localOnline = {};
+  final Set<int> _localBusy = {};
+  String? _localKey;
+  bool _reportingLocal = false;
+  Future<void> _localWrites = Future<void>.value();
   // Out-of-control alarms: a siren + a banner when a device drops or is tampered with.
   List<Map<String, dynamic>> alarms = [];
   final Set<int> _sirened = {};
@@ -76,15 +85,17 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     // so the periodic clock is skipped under `flutter test`; production always runs it.
     if (!_inTest) {
       timer = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (!mounted || !foreground || api == null) return;
+        if (!mounted || api == null) return;
+        if (!foreground) { _tickLocal(); return; }
         // Only repaint the live clock when a session is actually counting down.
         // When every device is idle/paused/open-time there is nothing to tick, so we
         // skip the per-second full board rebuild and save CPU/battery while the shop is quiet.
+        _tickLocal(); // count down + auto-lock/bill any in-app local session
         final counting = devices.any((d) {
           final s = d['session'];
           return s is Map && s['state'] == 'running';
         });
-        if (counting) setState(() {});
+        if (counting || _localSess.isNotEmpty) setState(() {});
         if (ticks % 5 == 0) unawaited(refresh());
         if (ticks % 15 == 0) unawaited(reportLocalStatus());
         ticks++;
@@ -223,45 +234,226 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     );
   }
 
-  // Local-agent reporter: probe each real PS console on the shop LAN and tell the cloud which ones
-  // are alive, so the dashboard shows "connected" even though the console only talks locally.
-  Future<void> reportLocalStatus() async {
-    if (kIsWeb) return;
-    final client = api;
-    if (client == null) return;
-    final targets = devices
-        .where((d) =>
-            d['isVirtual'] != true &&
-            (d['type'] == 'ps4' || d['type'] == 'ps5') &&
-            (d['ip']?.toString().isNotEmpty ?? false))
-        .toList();
-    if (targets.isEmpty) return;
-    final reports = <Map<String, dynamic>>[];
-    await Future.wait(targets.map((d) async {
-      final alive = await _probeConsole(d['ip'].toString());
-      reports.add({'id': d['id'], 'online': alive});
-    }));
-    // Only report when we actually reached at least one console (i.e. this device is on the shop
-    // LAN); otherwise an off-site phone would wrongly mark every console offline.
-    if (!reports.any((r) => r['online'] == true)) return;
-    try {
-      await client.request('/api/agent/report', body: {'devices': reports});
-    } catch (_) {}
+  Map<String, dynamic>? _row(int id) {
+    for (final d in devices) {
+      if (d['id'] == id) return d;
+    }
+    return null;
   }
 
-  Future<bool> _probeConsole(String ip) async {
-    final http = HttpClient()..connectionTimeout = const Duration(seconds: 2);
+  bool _localCandidate(Map row) =>
+      !kIsWeb && isOwner && row['paired'] == false &&
+      row['isVirtual'] != true && row['type'] == 'ps4' &&
+      LanLink.privateIp('${row['ip'] ?? ''}') &&
+      (row['session'] == null || (row['session'] as Map)['_local'] == true);
+
+  bool _canLocalStart(Map row) => !stale && _localKey != null &&
+      license?['canStartSessions'] == true && _localCandidate(row) &&
+      row['session'] == null && !_localSess.containsKey(row['id']);
+
+  bool _sameLocal(Map row, Map s) =>
+      _localCandidate(row) && row['ip'] == s['ip'];
+
+  bool _online(Map row) => row['online'] == true ||
+      (_localCandidate(row) && _localOnline.contains(row['id']));
+
+  // Only active, verified plugin heartbeats count as LAN connectivity. No
+  // synthetic server heartbeat, and no commands to paired/server-owned devices.
+  Future<void> reportLocalStatus() async {
+    if (kIsWeb || !isOwner || _reportingLocal || stale || api == null) return;
+    final guard = generation;
+    _reportingLocal = true;
     try {
-      final req = await http
-          .getUrl(Uri.parse('http://$ip:34288/api/status'))
-          .timeout(const Duration(seconds: 3));
-      final res = await req.close().timeout(const Duration(seconds: 3));
-      await res.drain<void>();
-      return res.statusCode == 200;
+      final candidates = devices.where(_localCandidate).toList();
+      final results = await Future.wait(candidates.map((d) async {
+        final id = (d['id'] as num).toInt();
+        final alive = await LocalConsole.probePlugin(d['ip'] as String);
+        return (id, d['ip'], alive);
+      }));
+      if (!mounted || generation != guard || stale) return;
+      setState(() {
+        _localOnline.clear();
+        for (final r in results) {
+          final d = _row(r.$1);
+          if (d != null && d['ip'] == r.$2 && _localCandidate(d) && r.$3) {
+            _localOnline.add(r.$1);
+          }
+        }
+      });
+      // Retry a pending lock on reconnect, but never auto-unlock a device.
+      for (final r in results) {
+        final ls = _localSess[r.$1];
+        final d = _row(r.$1);
+        if (ls != null && d != null && r.$3 && ls['state'] == 'ended' &&
+            ls['lockConfirmed'] != true && _sameLocal(d, ls)) {
+          await _confirmLocalLock(r.$1);
+        }
+      }
+    } finally {
+      _reportingLocal = false;
+    }
+  }
+
+  Future<void> _loadLocal(ShopApi client, Map me, int guard) async {
+    final id = (me['shop'] as Map?)?['id'];
+    if (id == null) return;
+    final key = 'ct-local-sessions-v2:${client.origin}:$id';
+    if (key == _localKey) return;
+    if (!mounted || generation != guard) return;
+    _localSess.clear();
+    _localInvoices.clear();
+    _localOnline.clear();
+    _localKey = null;
+    try {
+      final raw = await storage.read(key: key);
+      if (!mounted || generation != guard) return;
+      if (raw != null) {
+        final j = jsonDecode(raw) as Map<String, dynamic>;
+        for (final e in (j['sessions'] as List? ?? const [])) {
+          final m = Map<String, dynamic>.from(e as Map);
+          if (m['ratePiastres'] is int && m['endsAtMs'] is int) {
+            _localSess[(m['deviceId'] as num).toInt()] = m;
+          }
+        }
+        for (final e in (j['invoices'] as List? ?? const [])) {
+          _localInvoices.add(Map<String, dynamic>.from(e as Map));
+        }
+      }
+      _localKey = key;
+    } catch (_) {
+      // A broken journal must not be overwritten by a new session.
+      _localKey = null;
+    }
+  }
+
+  Future<void> _saveLocal() async {
+    final key = _localKey;
+    if (key == null) throw StateError('سجل الجلسات المحلية غير متاح');
+    final value = jsonEncode({'sessions': _localSess.values.toList(), 'invoices': _localInvoices});
+    final save = _localWrites.catchError((Object _) {}).then((_) => storage.write(key: key, value: value));
+    _localWrites = save;
+    await save;
+  }
+
+  void _overlayLocal() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final d in devices) {
+      final ls = _localSess[d['id']];
+      // An authoritative server session always wins; keep the local journal for
+      // manual reconciliation rather than silently losing an unpaid bill.
+      if (ls != null && _sameLocal(d, ls)) {
+        d['session'] = projectLocalSession(ls, now);
+      }
+    }
+  }
+
+  void _tickLocal() {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final id in _localSess.keys.toList()) {
+      final ls = _localSess[id]!;
+      if (ls['state'] == 'running' && now >= (ls['endsAtMs'] as int)) {
+        unawaited(_endLocal(id));
+      }
+    }
+    _overlayLocal();
+  }
+
+  Future<bool> _driveConsole(Map<String, dynamic> row, Map<String, dynamic> ls,
+      {required bool locked, int seconds = 0, int bill = 0}) async {
+    final id = (row['id'] as num).toInt();
+    final current = _row(id);
+    if (current == null || !_sameLocal(current, ls) || (!locked && stale)) return false;
+    final console = LocalConsole(ip: ls['ip'] as String, type: 'ps4',
+        fileMode: true, deviceName: '${row['name'] ?? ''}');
+    try {
+      await console.agentApply(locked: locked, seconds: seconds, billPiastres: bill);
+      return true;
     } catch (_) {
       return false;
     } finally {
-      http.close(force: true);
+      await console.dispose();
+    }
+  }
+
+  Future<bool> _confirmLocalLock(int id) async {
+    final ls = _localSess[id];
+    final row = _row(id);
+    if (ls == null || row == null || ls['state'] != 'ended' || !_sameLocal(row, ls) ||
+        !_localBusy.add(id)) return false;
+    try {
+      final bill = ((projectLocalSession(ls, DateTime.now().millisecondsSinceEpoch)['total'] as num) * 100).round();
+      final ok = await _driveConsole(row, ls, locked: true, bill: bill);
+      if (ok) {
+        ls['lockConfirmed'] = true;
+        await _saveLocal();
+      }
+      if (mounted) setState(() {});
+      return ok;
+    } catch (_) {
+      ls['lockConfirmed'] = false;
+      return false;
+    } finally {
+      _localBusy.remove(id);
+    }
+  }
+
+  Future<bool> _endLocal(int id) async {
+    final ls = _localSess[id];
+    if (ls == null) return false;
+    if (ls['state'] != 'ended') {
+      ls['state'] = 'ended';
+      ls['endedAtMs'] = math.min(DateTime.now().millisecondsSinceEpoch, ls['endsAtMs'] as int);
+      ls['lockConfirmed'] = false;
+      _overlayLocal();
+      try { await _saveLocal(); } catch (_) { if (mounted) snack('تعذر حفظ الفاتورة المحلية'); }
+    }
+    return _confirmLocalLock(id);
+  }
+
+  Future<bool> _openLocalSession(Map<String, dynamic> row, Map<String, dynamic> request) async {
+    final id = (row['id'] as num).toInt();
+    final d = _row(id);
+    if (d == null || !_canLocalStart(d) || !_localBusy.add(id)) return false;
+    try {
+      final ip = d['ip'] as String;
+      final open = request['openTime'] == true;
+      final mins = open ? 1440 : (request['minutes'] as num?)?.toInt() ?? 0;
+      final play = request['playLabel'] ?? 'عادي';
+      final tier = play == 'زوجي' ? 'doubleRate' : play == 'مالتي' ? 'multiRate' : 'hourlyRate';
+      final rate = (request['rate'] ?? d[tier]) as num?;
+      if (mins < 1 || mins > 1440 || rate == null || !rate.isFinite || rate <= 0 || rate > 10000) return false;
+      if (!await LocalConsole.probePlugin(ip)) return false;
+      if (!mounted || !_canLocalStart(d) || _row(id)?['ip'] != ip) return false;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final ls = <String, dynamic>{
+        'deviceId': id, 'id': -now, 'ip': ip, 'state': 'running',
+        'openTime': open, 'playLabel': play, 'plannedMinutes': mins,
+        'ratePiastres': (rate * 100).round(), 'startedAtMs': now,
+        'endsAtMs': now + mins * 60000,
+      };
+      _localSess[id] = ls;
+      try {
+        // Persist before unlocking so a restart cannot lose a successful start.
+        await _saveLocal();
+      } catch (_) {
+        _localSess.remove(id);
+        return false;
+      }
+      if (!await _driveConsole(d, ls, locked: false, seconds: mins * 60)) {
+        // Preserve a lock-pending record instead of allowing another start.
+        ls['state'] = 'ended';
+        ls['endedAtMs'] = now;
+        ls['lockConfirmed'] = false;
+        try { await _saveLocal(); } catch (_) {}
+        _overlayLocal();
+        return false;
+      }
+      _localOnline.add(id);
+      _overlayLocal();
+      if (mounted) setState(() {});
+      return true;
+    } finally {
+      _localBusy.remove(id);
     }
   }
 
@@ -430,8 +622,16 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
 
   Future<void> clear({String? reason}) async {
     if (!mounted) return;
+    for (final id in _localSess.keys.toList()) {
+      if (_localSess[id]?['state'] == 'running') await _endLocal(id);
+    }
+    if (!mounted) return;
     setState(() {
       ++generation;
+      _localSess.clear();
+      _localInvoices.clear();
+      _localOnline.clear();
+      _localKey = null;
       api = null;
       profile = null;
       devices = [];
@@ -480,6 +680,8 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         if (res is List) openAlarms = res.cast<Map<String, dynamic>>();
       } catch (_) {}
       if (!mounted || generation != guard) return;
+      await _loadLocal(client, me, guard);
+      if (!mounted || generation != guard) return;
       final now = DateTime.now();
       setState(() {
         summary = stats;
@@ -491,6 +693,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         if (revision == boardRevision) validatedAt = sampleAt;
         stale = false;
         error = null;
+        _overlayLocal(); // the server overwrote `devices` — re-apply any in-app local sessions
       });
       handleAlarms();
       // A successful refresh proves the server is reachable → drain any queued offline ops
@@ -504,7 +707,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
             (r) => {
               for (final k in ['id', 'name', 'online', 'type', 'hourlyRate'])
                 k: r[k],
-              if (r['session'] case final Map session)
+              if (r['session'] case final Map session when session['_local'] != true)
                 'session': {
                   for (final k in [
                     'id', 'openTime', 'elapsedSeconds', 'rateBaseCharge', 'rateFromElapsed', 'timeCharge', 'itemsTotal', 'playLabel',
@@ -528,7 +731,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
             'profile': {
               'user': {'role': (me['user'] as Map)['role']},
               'shop': {
-                for (final key in ['name', 'expiresAt'])
+                for (final key in ['id', 'name', 'expiresAt'])
                   key: (me['shop'] as Map)[key],
               },
             },
@@ -561,6 +764,10 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
 
   Future<void> logout() async {
     if (loading) return;
+    if (_localSess.isNotEmpty || _localBusy.isNotEmpty) {
+      snack('أنه جلسات التشغيل المحلي وحصّل فواتيرها قبل تسجيل الخروج');
+      return;
+    }
     final client = api;
     setState(() => loading = true);
     var remote = false;
@@ -710,14 +917,20 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         : entry == 'staff'
         ? 'انضم للمحل'
         : 'دخول';
-    return Center(
-      child: SingleChildScrollView(
+    // Scroll only when the content is actually taller than the screen (small phones, or when the
+    // keyboard is open). On a normal screen the card is centered and the page does NOT scroll — no
+    // stray scrollbar / overscroll on the login page.
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 420),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
+          constraints: BoxConstraints(minHeight: constraints.maxHeight - 48),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
               Container(
                 width: 78,
                 height: 78,
@@ -897,7 +1110,9 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                   ),
                 ),
               ),
-            ],
+                ],
+              ),
+            ),
           ),
         ),
       ),
@@ -981,9 +1196,9 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final session = row['session'] as Map?;
     final running = session?['state'] == 'running';
     final original = (session?['remainingSeconds'] as num?)?.toInt() ?? 0;
-    final elapsed = running ? boardDrift(old) : 0;
+    final elapsed = running && session?['_local'] != true ? boardDrift(old) : 0;
     final secs = (original - elapsed).clamp(0, 999999).toInt();
-    final offline = row['online'] != true;
+    final offline = !_online(row);
     final openTime = session?['openTime'] == true;
     final critical = running && !openTime && secs <= 60;
     final low = running && !openTime && secs <= 300;
@@ -1042,6 +1257,38 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   static const _navyLight = Color(0xff162238);
   static const _navyDark = Color(0xff0b1324);
 
+  Widget localLedgerNotice() {
+    if (_localSess.isEmpty && _localInvoices.isEmpty) return const SizedBox.shrink();
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day).millisecondsSinceEpoch;
+    final total = _localInvoices.where((i) => (i['paidAtMs'] as int) >= today)
+        .fold<num>(0, (sum, i) => sum + (i['total'] as num));
+    return Card(
+      child: ListTile(
+        dense: true,
+        leading: const Icon(Icons.wifi_tethering),
+        title: Text('محلي تجريبي · تحصيل اليوم ${egpLabel(total)} · معلق ${_localSess.length}'),
+        subtitle: const Text('السجل المحلي منفصل عن إيراد السيرفر؛ لا تغلق التطبيق أثناء جلسة محلية'),
+        trailing: IconButton(icon: const Icon(Icons.receipt_long), tooltip: 'السجل المحلي',
+          onPressed: () => showDialog<void>(context: context, builder: (ctx) => AlertDialog(
+            title: const Text('السجل المحلي — غير مزامن'),
+            content: SizedBox(width: 500, child: ListView(shrinkWrap: true, children: [
+              for (final s in _localSess.values)
+                ListTile(title: Text('جهاز ${s['deviceId']} · ${s['ip']}'),
+                  subtitle: Text(s['state'] == 'ended' ? 'فاتورة معلقة · ${s['lockConfirmed'] == true ? 'قفل مؤكد' : 'قفل غير مؤكد'}' : 'جلسة محلية سارية'),
+                  trailing: Text(egpLabel(projectLocalSession(s, now.millisecondsSinceEpoch)['total']))),
+              for (final i in _localInvoices.reversed.take(50))
+                ListTile(title: Text('جهاز ${i['deviceId']} · تحصيل نقدي'),
+                  subtitle: Text(DateTime.fromMillisecondsSinceEpoch(i['paidAtMs'] as int).toLocal().toString().substring(0, 16)),
+                  trailing: Text(egpLabel(i['total']))),
+            ])),
+            actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إغلاق'))],
+          )),
+        ),
+      ),
+    );
+  }
+
   Widget desktopConsole(ColorScheme colors) {
     final now = DateTime.now();
     final time = savedAt;
@@ -1053,16 +1300,16 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         !validCachedSubscription(profile, now);
     final old = expired || stale || (age) > const Duration(seconds: 25);
     final shown = expired ? <Map<String, dynamic>>[] : devices;
-    final online = shown.where((d) => d['online'] == true).length;
-    final offline = shown.where((d) => d['online'] != true).length;
+    final online = shown.where(_online).length;
+    final offline = shown.where((d) => !_online(d)).length;
     final active = shown.where((d) => d['session'] != null).length;
     final free = shown
-        .where((d) => d['online'] == true && d['session'] == null)
+        .where((d) => _online(d) && d['session'] == null)
         .length;
     final filtered = shown.where((d) => switch (filter) {
-      1 => d['online'] == true && d['session'] != null,
-      2 => d['online'] == true && d['session'] == null,
-      3 => d['online'] != true,
+      1 => _online(d) && d['session'] != null,
+      2 => _online(d) && d['session'] == null,
+      3 => !_online(d),
       _ => true,
     }).toList();
     final stats = old ? null : summary;
@@ -1077,6 +1324,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 alarmBanner(colors),
+                localLedgerNotice(),
                 consoleStats(colors, stats, offline, active, free),
                 const SizedBox(height: 16),
                 consoleToolbar(colors),
@@ -1177,7 +1425,15 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
             ),
           ],
           const Spacer(),
-          action('ربط محلي', Icons.wifi_tethering, () => showLocalLinkSheet(context)),
+          if (!kIsWeb && isOwner)
+            action('ربط محلي', Icons.wifi_tethering,
+                () => showLocalLinkSheet(context,
+                    api: api,
+                    devices: devices,
+                    onBound: () {
+                      unawaited(reportLocalStatus());
+                      unawaited(refresh());
+                    })),
           action('المخزن', Icons.inventory_2_outlined, openStock),
           if (hasPermission('revenue'))
             action('الإيراد', Icons.insights_outlined, openRevenue),
@@ -1340,12 +1596,16 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
           icon: const Icon(Icons.refresh, size: 18),
           label: const Text('تحديث'),
         ),
-        const SizedBox(width: 8),
-        FilledButton.tonalIcon(
-          onPressed: openSearch,
-          icon: const Icon(Icons.wifi_find_outlined, size: 18),
-          label: const Text('ربط الأجهزة'),
-        ),
+        // Device linking is a LAN operation (scan + FTP) — only on the native apps (phone/desktop),
+        // never on the web dashboard, which can't reach the shop LAN. Keep the board clean on the web.
+        if (!kIsWeb) ...[
+          const SizedBox(width: 8),
+          FilledButton.tonalIcon(
+            onPressed: openSearch,
+            icon: const Icon(Icons.wifi_find_outlined, size: 18),
+            label: const Text('ربط الأجهزة'),
+          ),
+        ],
       ],
     );
   }
@@ -1410,12 +1670,13 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final (accent, surface) = tints(colors, st.tone);
     final name = row['name']?.toString() ?? 'جهاز';
     final typeLabel = deviceTypeLabel(row['type']);
-    final canStart = row['online'] == true || row['isVirtual'] == true;
+    final localStart = _canLocalStart(row);
+    final canStart = localStart || row['online'] == true || row['isVirtual'] == true;
     final sid = (session?['id'] as num?)?.toInt();
     final openTime = session?['openTime'] == true;
-    final bill = liveSession(session, boardDrift(old));
+    final bill = liveSession(session, session?['_local'] == true ? 0 : boardDrift(old));
     // Active (running/ending) cards glow in their status colour; idle/offline stay calm.
-    final lively = session != null && row['online'] == true;
+    final lively = session != null && _online(row);
     return Container(
       decoration: BoxDecoration(
         color: Theme.of(context).cardTheme.color,
@@ -1548,7 +1809,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                 onPressed: canStart && !old && !_starting.contains(row['id']) ? () => startSession(row) : null,
                 icon: const Icon(Icons.play_arrow_rounded, size: 22),
                 label: Text(
-                  canStart ? 'ابدأ جلسة' : 'مش متصل',
+                  localStart ? 'ابدأ محليًا' : canStart ? 'ابدأ جلسة' : 'مش متصل',
                   style: const TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.bold,
@@ -1585,7 +1846,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                 SizedBox(
                   height: 46,
                   child: OutlinedButton(
-                    onPressed: sid == null ? null : () => quickExtend(sid, 15),
+                    onPressed: sid == null ? null : sid < 0 ? () => showSession(row, name) : () => quickExtend(sid, 15),
                     style: OutlinedButton.styleFrom(
                       padding: const EdgeInsets.symmetric(horizontal: 12),
                     ),
@@ -1613,14 +1874,14 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         !validCachedSubscription(profile, now);
     final old = expired || stale || age > const Duration(seconds: 25);
     final shown = expired ? <Map<String, dynamic>>[] : devices;
-    final online = shown.where((d) => d['online'] == true).length;
+    final online = shown.where(_online).length;
     final active = shown.where((d) => d['session'] != null).length;
     final filtered = shown
         .where(
           (d) => switch (filter) {
-            1 => d['online'] == true && d['session'] != null,
-            2 => d['online'] == true && d['session'] == null,
-            3 => d['online'] != true,
+            1 => _online(d) && d['session'] != null,
+            2 => _online(d) && d['session'] == null,
+            3 => !_online(d),
             _ => true,
           },
         )
@@ -1632,16 +1893,25 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         padding: const EdgeInsets.fromLTRB(12, 14, 12, 24),
         children: [
           alarmBanner(colors),
-          Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: OutlinedButton.icon(
-              onPressed: () => showLocalLinkSheet(context),
-              icon: const Icon(Icons.wifi_tethering),
-              label: const Text('ربط جهاز محليًا (ارفع البايلود من الفون)'),
-              style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 12)),
+          localLedgerNotice(),
+          // LAN linking belongs on the phone/desktop apps, not the web dashboard.
+          if (!kIsWeb && isOwner)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: OutlinedButton.icon(
+                onPressed: () => showLocalLinkSheet(context,
+                    api: api,
+                    devices: devices,
+                    onBound: () {
+                      unawaited(reportLocalStatus());
+                      unawaited(refresh());
+                    }),
+                icon: const Icon(Icons.wifi_tethering),
+                label: const Text('ربط جهاز محليًا (ارفع البايلود من الفون)'),
+                style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 12)),
+              ),
             ),
-          ),
           if (old)
             Card(
               child: ListTile(
@@ -2278,11 +2548,11 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final session = row['session'] as Map?;
     final running = session?['state'] == 'running';
     final original = (session?['remainingSeconds'] as num?)?.toInt() ?? 0;
-    final elapsed = running ? boardDrift(old) : 0;
+    final elapsed = running && session?['_local'] != true ? boardDrift(old) : 0;
     final secs = (original - elapsed).clamp(0, 999999);
-    final bill = liveSession(session, boardDrift(old));
+    final bill = liveSession(session, session?['_local'] == true ? 0 : boardDrift(old));
     final secsInt = bill.remaining;
-    final offline = row['online'] != true;
+    final offline = !_online(row);
     final openTime = session?['openTime'] == true;
     // Low-time warning tiers (ignored for open-time sessions, which have no end).
     final critical = running && !openTime && secsInt <= 60;
@@ -2320,7 +2590,8 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final name = row['name']?.toString() ?? 'جهاز';
     final typeLabel = deviceTypeLabel(row['type']);
     final accent = tints(colors, tone).$1;
-    final canStart = row['online'] == true || row['isVirtual'] == true;
+    final localStart = _canLocalStart(row);
+    final canStart = localStart || row['online'] == true || row['isVirtual'] == true;
     final pads = (row['controllers'] as num?)?.toInt();
     final meta = [
       if (session?['playLabel'] is String && session!['playLabel'] != 'عادي')
@@ -2442,7 +2713,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                     padding: compactButtonPadding,
                   ),
                   child: Text(
-                    canStart ? 'ابدأ جلسة' : 'مش متصل',
+                    localStart ? 'ابدأ محليًا' : canStart ? 'ابدأ جلسة' : 'مش متصل',
                     style: compactButtonText,
                   ),
                 ),
@@ -2496,6 +2767,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   }
 
   Future<void> startSession(Map<String, dynamic> row) async {
+    final localRequested = _canLocalStart(row);
     final request = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
       isScrollControlled: true,
@@ -2509,6 +2781,23 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     if (_starting.contains(row['id'])) return;
     setState(() => _starting.add(row['id']));
     try {
+      if (localRequested) {
+        final latest = _row((row['id'] as num).toInt());
+        if (latest == null || !_canLocalStart(latest)) { snack('حالة الجهاز تغيرت؛ حدّث القائمة'); return; }
+        final ok = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+          title: const Text('تشغيل محلي تجريبي'),
+          content: const Text('الجلسة محلية وغير مزامنة مع حسابات السيرفر. جهاز كاشير واحد فقط، واترك التطبيق شغال وفي الواجهة. القفل التلقائي غير مضمون لو التطبيق أو الشبكة توقفوا.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('ابدأ محليًا')),
+          ],
+        ));
+        if (ok != true || !mounted) return;
+        final started = await _openLocalSession(row, request);
+        if (mounted) snack(started ? 'بدأت الجلسة المحلية' : 'لم يبدأ الوقت: راجع البلجن والشبكة وحالة القفل');
+        return;
+      }
+
       final res = await call('/api/devices/${row['id']}/session', request);
       if (res != null && res['id'] != null) {
         if (mounted) setState(() {
@@ -2525,6 +2814,11 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   }
 
   Future<void> showSession(Map<String, dynamic> row, String name) async {
+    final sess = row['session'];
+    if (sess is Map && sess['_local'] == true) {
+      await _showLocalSession(row, name);
+      return;
+    }
     final client = api;
     final id = ((row['session'] as Map?)?['id'] as num?)?.toInt();
     if (client == null || id == null || id <= 0) return;
@@ -2544,5 +2838,77 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
       ),
     );
     if (changed == true) unawaited(refresh());
+  }
+
+  // The experimental local ledger is deliberately separate from cloud payments.
+  Future<void> _showLocalSession(Map<String, dynamic> row, String name) async {
+    final id = (row['id'] as num).toInt();
+    final ls = _localSess[id];
+    if (ls == null || !_sameLocal(row, ls)) return;
+    final ended = ls['state'] == 'ended';
+    final bill = projectLocalSession(ls, DateTime.now().millisecondsSinceEpoch);
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Theme.of(context).cardTheme.color,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text(name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+            const Text('جلسة محلية تجريبية — غير مزامنة مع السيرفر'),
+            Text(egpLabel(bill['total']), style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+            if (ended) ...[
+              Text(ls['lockConfirmed'] == true ? 'تم تأكيد أمر القفل من البلجن' : 'القفل غير مؤكد؛ افتح لعبة وتحقق من الشبكة.'),
+              OutlinedButton(onPressed: () => Navigator.pop(ctx, 'retry'), child: const Text('إعادة فحص وقفل')),
+              FilledButton(onPressed: ls['lockConfirmed'] == true ? () => Navigator.pop(ctx, 'paid') : null,
+                  child: const Text('تسجيل تحصيل محلي')),
+            ] else ...[
+              if (ls['openTime'] != true)
+                OutlinedButton(onPressed: () => Navigator.pop(ctx, 'extend'), child: const Text('+ ١٥ دقيقة')),
+              FilledButton(onPressed: () => Navigator.pop(ctx, 'close'), child: const Text('إنهاء وقفل الجهاز')),
+            ],
+          ]),
+        ),
+      ),
+    );
+    if (!mounted || _localSess[id] != ls || action == null) return;
+    if (action == 'close' || action == 'retry') {
+      final ok = await _endLocal(id);
+      if (mounted) snack(ok ? 'أُرسل القفل وأكده البلجن' : 'انتهت الجلسة؛ القفل غير مؤكد. راجع الجهاز.');
+    } else if (action == 'extend' && ls['state'] == 'running' && !_localBusy.contains(id)) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final deadline = ls['endsAtMs'] as int;
+      if (now >= deadline || (ls['plannedMinutes'] as int) + 15 > 1440) return;
+      ls['endsAtMs'] = deadline + 900000;
+      ls['plannedMinutes'] = (ls['plannedMinutes'] as int) + 15;
+      try { await _saveLocal(); } catch (_) {
+        ls['endsAtMs'] = deadline;
+        ls['plannedMinutes'] = (ls['plannedMinutes'] as int) - 15;
+        if (mounted) snack('تعذر حفظ التمديد');
+        return;
+      }
+      if (mounted) snack('اتمددت ١٥ دقيقة محليًا');
+    } else if (action == 'paid' && ls['state'] == 'ended' && ls['lockConfirmed'] == true) {
+      final confirm = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+        title: const Text('تأكيد تحصيل محلي'),
+        content: Text('تم استلام ${egpLabel(bill['total'])} نقدًا؟ لن تُضاف لحسابات السيرفر تلقائيًا.'),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('تأكيد التحصيل'))],
+      ));
+      if (confirm != true || !mounted || _localSess[id] != ls) return;
+      final invoice = {...ls, 'total': bill['total'], 'paidAtMs': DateTime.now().millisecondsSinceEpoch};
+      _localInvoices.add(invoice);
+      _localSess.remove(id);
+      try { await _saveLocal(); } catch (_) {
+        _localInvoices.remove(invoice); _localSess[id] = ls;
+        if (mounted) snack('تعذر تسجيل التحصيل المحلي');
+        return;
+      }
+      final d = _row(id);
+      if (d != null && (d['session'] as Map?)?['_local'] == true) d['session'] = null;
+      if (mounted) snack('اتسجل التحصيل محليًا');
+    }
+    _overlayLocal();
+    if (mounted) setState(() {});
   }
 }

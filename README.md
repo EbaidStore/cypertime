@@ -1,3 +1,6 @@
 # CyberTime
 PlayStation / cyber-café management. Cloud server at cybertime.runasp.net.
-GitHub Actions builds the Windows app on push (see Actions tab -> artifact CyberTime-Windows).
+
+**1.7.2 (19) — merged source release candidate.** See [MERGE-1.7.2-AR.md](MERGE-1.7.2-AR.md) for merge, linking, GitHub Desktop and validation notes.
+
+GitHub Actions builds Windows, Android, Web and backend (Actions → Build CyberTime 1.7.2). Legacy app-only workflows are manual.

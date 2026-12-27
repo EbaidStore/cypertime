@@ -143,7 +143,7 @@ class _StartSessionSheetState extends State<StartSessionSheet> {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    for (final p in const [(30, 'نص ساعة'), (60, 'ساعة'), (90, 'ساعة ونص'), (120, 'ساعتين')])
+                    for (final p in const [(15, 'ربع ساعة'), (30, 'نص ساعة'), (60, 'ساعة'), (90, 'ساعة ونص'), (120, 'ساعتين')])
                       _chip(colors, p.$2, int.tryParse(asciiDigits(minutes.text)) == p.$1, () => pickMinutes(p.$1)),
                   ],
                 ),

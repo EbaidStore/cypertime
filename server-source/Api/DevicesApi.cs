@@ -87,6 +87,7 @@ public static class DevicesApi
             if (!ctx.Can(Services.Perms.Devices)) return Forbid();
             if (string.IsNullOrWhiteSpace(req.Name) || req.Name.Trim().Length > 80)
                 return CustomerApi.Error("اسم الجهاز مطلوب (حتى 80 حرف)");
+            if (req.SortOrder is < 0 or > 100000) return CustomerApi.Error("ترتيب الجهاز غير صحيح");
             if (!ValidRate(req.HourlyRate) || !ValidRate(req.DoubleRate, true) || !ValidRate(req.MultiRate, true) || req.DefaultMinutes is < 1 or > 600)
                 return CustomerApi.Error("راجع الأسعار والمدة الافتراضية");
             await using var tx = await db.Database.BeginTransactionAsync();
@@ -112,7 +113,7 @@ public static class DevicesApi
                 MultiRate = req.MultiRate is decimal mr && mr > 0 ? Money.ToPiastres(mr) : null,
                 DefaultMinutes = req.DefaultMinutes ?? 60,
                 Notes = req.Notes,
-                SortOrder = maxOrder + 1
+                SortOrder = req.SortOrder ?? maxOrder + 1
             };
             db.Devices.Add(device);
             await db.SaveChangesAsync();
@@ -127,6 +128,7 @@ public static class DevicesApi
             await ShiftApi.LockAsync(db);
             var d = await db.Devices.FindAsync(id);
             if (d == null || !d.Active) return NotFound();
+            if (req.SortOrder is < 0 or > 100000) return CustomerApi.Error("ترتيب الجهاز غير صحيح");
             if (!ValidRate(req.HourlyRate) || !ValidRate(req.DoubleRate, true) || !ValidRate(req.MultiRate, true) || req.DefaultMinutes is < 1 or > 600)
                 return CustomerApi.Error("راجع الأسعار والمدة الافتراضية");
             bool hasOpen = await db.Sessions.AnyAsync(x => x.DeviceId == id && (x.State == "running" || x.State == "paused" || x.State == "ended"));
@@ -146,6 +148,7 @@ public static class DevicesApi
             if (req.DoubleRate is decimal dbl) d.DoubleRate = dbl > 0 ? Money.ToPiastres(dbl) : null;
             if (req.MultiRate is decimal multi) d.MultiRate = multi > 0 ? Money.ToPiastres(multi) : null;
             if (req.DefaultMinutes is int dm && dm > 0) d.DefaultMinutes = dm;
+            if (req.SortOrder is int order) d.SortOrder = order;
             if (req.IsVirtual is bool v) d.IsVirtual = v;
             if (req.Active is bool a) d.Active = a;
             if (req.Notes != null) d.Notes = req.Notes;

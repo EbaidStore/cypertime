@@ -3,7 +3,7 @@
 ; وفي آخر خطوة بتشغّل "ربط الأجهزة" التلقائي. بتتبني على GitHub Actions (ويندوز).
 ; بتتوقّع إن مجلدات البناء موجودة: app-release\ (تطبيق Flutter ويندوز) و server\ (خادم .NET منشور) و payloads\.
 #define AppName "CyberTime"
-#define AppVersion "1.7.1"
+#define AppVersion "1.7.2"
 #define AppExe "CyberTime.exe"
 #define SvcName "CyberTime"
 

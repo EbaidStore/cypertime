@@ -14,6 +14,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'core/api.dart';
 import 'core/live_session.dart';
+import 'core/local_session.dart';
 import 'core/lan_link.dart';
 import 'core/sync_cache.dart';
 import 'core/sync_controller.dart';
@@ -50,8 +51,8 @@ const storageKey = 'cybercafe-client-v1';
 
 // This build's version. Bump kAppBuild on every release so the update check can
 // compare it against the latest build published on the server.
-const kAppVersion = '1.7.1';
-const kAppBuild = 18;
+const kAppVersion = '1.7.2';
+const kAppBuild = 19;
 
 void main() => runApp(const CyberCafeApp());
 

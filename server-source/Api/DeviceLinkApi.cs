@@ -218,6 +218,6 @@ public static class DeviceLinkApi
             d.PairedAt=Clock.Now;d.LastHeartbeatAt=null;d.InputLockState=null;d.InputLockReportedAt=null;d.LastSeenAt=null;d.Online=false;d.HeartbeatsEnabled=true;d.LastError=null;
             await db.SaveChangesAsync(ct);await tx.CommitAsync(ct);
             return Results.Json(new {configured=true,heartbeat=false,agentUrl=agent,device=Dto.Device(d,null,Clock.Now)});
-        
+
     }
 }

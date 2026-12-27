@@ -1,118 +1,139 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../core/lan_link.dart';
 
-/// Phone-side local linking + server-less control: the phone uploads the payload to the console
-/// over the LAN, launches it, then drives sessions directly on the console — no PC, no internet.
-Future<void> showLocalLinkSheet(BuildContext context, {String? ip}) {
+/// Experimental direct-LAN installation. Sessions are opened on the dashboard,
+/// never from this unassigned installation sheet.
+Future<void> showLocalLinkSheet(
+  BuildContext context, {
+  String? ip,
+  dynamic api,
+  List<Map<String, dynamic>>? devices,
+  VoidCallback? onBound,
+}) {
   return showModalBottomSheet(
     context: context,
     isScrollControlled: true,
     showDragHandle: true,
-    builder: (_) => LocalLinkSheet(initialIp: ip),
+    backgroundColor: Theme.of(context).cardTheme.color,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+    ),
+    builder: (_) => LocalLinkSheet(
+      initialIp: ip,
+      api: api,
+      devices: devices,
+      onBound: onBound,
+    ),
   );
+}
+
+enum _StepState { active, done, error }
+
+class _LogStep {
+  String text;
+  _StepState state;
+  _LogStep(this.text, this.state);
 }
 
 class LocalLinkSheet extends StatefulWidget {
   final String? initialIp;
-  const LocalLinkSheet({super.key, this.initialIp});
+  final dynamic api; // shop server client (null on web / when no server)
+  final List<Map<String, dynamic>>? devices; // fleet, to bind the linked IP to a device
+  final VoidCallback? onBound; // called after the IP is saved on a device
+  const LocalLinkSheet({
+    super.key,
+    this.initialIp,
+    this.api,
+    this.devices,
+    this.onBound,
+  });
   @override
   State<LocalLinkSheet> createState() => _LocalLinkSheetState();
 }
 
 class _LocalLinkSheetState extends State<LocalLinkSheet> {
   late final TextEditingController _ip =
-      TextEditingController(text: widget.initialIp ?? '192.168.1.');
-  final TextEditingController _minutes = TextEditingController(text: '60');
+      TextEditingController(text: widget.initialIp ?? '');
+  final ScrollController _logScroll = ScrollController();
+
   String _type = 'ps4';
-  bool _busy = false;
-  String? _step;
+  bool _busy = false; // a link/scan/control action is running
+  bool _linking = false; // the install log is showing
+  bool _scanning = false;
+  bool _manual = false; // manual IP box revealed
+  String? _scanProgress;
   String? _error;
 
+  final List<PayloadInfo> _found = [];
+  final List<_LogStep> _log = [];
+
   LocalConsole? _console; // present once linked + controllable
+  int? _boundDeviceId; // the device this linked IP was saved to (shows "connected" on the board)
+  bool _bindBusy = false;
+  String? _bindMsg;
   Map<String, dynamic>? _status;
-  Timer? _poll;
 
   @override
   void dispose() {
-    _poll?.cancel();
     _console?.dispose();
     _ip.dispose();
-    _minutes.dispose();
+    _logScroll.dispose();
     super.dispose();
   }
 
   bool _validIp(String ip) =>
       LanLink.privateIp(ip);
 
-  Future<void> _link() async {
-    final ip = _ip.text.trim();
-    if (!_validIp(ip)) {
-      setState(() => _error = 'اكتب IP صحيح للجهاز، زي 192.168.1.20');
-      return;
-    }
+  // ---------- linking log ----------
+  void _logStep(String text) {
     setState(() {
-      _busy = true;
-      _error = null;
-      _step = 'ببدأ…';
+      for (final s in _log) {
+        if (s.state == _StepState.active) s.state = _StepState.done;
+      }
+      _log.add(_LogStep(text, _StepState.active));
     });
-    final link = LanLink(onStep: (s) {
-      if (mounted) setState(() => _step = s);
-    });
-    final res = await link.linkDevice(ip: ip, type: _type);
-    if (!mounted) return;
-    if (!res.ok) {
-      setState(() {
-        _busy = false;
-        _error = res.error ?? 'فشل الربط';
-        _step = null;
-      });
-      return;
-    }
-    // Linked — now take direct control (read token, become the agent, keep the lease alive).
-    setState(() => _step = 'بجهّز التحكم المحلي…');
-    try {
-      final token = res.token ?? await LocalConsole.readToken(ip, type: _type);
-      if (token == null) throw Exception('مش قادر أقرا توكن الجهاز');
-      final console = LocalConsole(ip: ip, token: token);
-      final agentUrl = await console.startAgentServer();
-      if (agentUrl == null) { await console.dispose(); throw Exception('تعذر تشغيل نقطة الاتصال المحلية'); }
-      try { await console.pairAgent(agentUrl); _status = await console.status(); } catch (_) { await console.dispose(); rethrow; }
-      if (!mounted) { await console.dispose(); return; }
-      _console = console;
-      _poll = Timer.periodic(const Duration(seconds: 3), (_) => _refresh());
-      setState(() {
-        _busy = false;
-        _step = 'اتربط والتحكم جاهز ✅';
-      });
-    } catch (e) {
-      setState(() {
-        _busy = false;
-        _error = 'اتربط بس التحكم مش جاهز: $e';
-      });
-    }
+    _scrollLogToEnd();
   }
 
-  /// Client-side LAN discovery: listen for the payload's own broadcast (UDP 34290) directly,
-  /// so it works with a cloud server too (the server never touches the shop LAN).
-  Future<void> _search() async {
+  void _logFinish({String? error}) {
+    setState(() {
+      for (final s in _log) {
+        if (s.state == _StepState.active) {
+          s.state = error == null ? _StepState.done : _StepState.error;
+        }
+      }
+      if (error != null) _log.add(_LogStep(error, _StepState.error));
+    });
+    _scrollLogToEnd();
+  }
+
+  void _scrollLogToEnd() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_logScroll.hasClients) {
+        _logScroll.animateTo(_logScroll.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
+      }
+    });
+  }
+
+  // ---------- discovery ----------
+  Future<void> _scan() async {
     if (_busy) return;
     setState(() {
       _busy = true;
+      _scanning = true;
       _error = null;
-      _step = 'بدوّر على البلايستيشن في الشبكة…';
+      _found.clear();
+      _scanProgress = 'ببدأ البحث…';
     });
     final byIp = <String, PayloadInfo>{};
     try {
-      // 1) Active subnet scan: finds a modded console by its GoldHEN/etaHEN FTP port,
-      //    even BEFORE the payload is uploaded.
       final scanned = await LocalConsole.scanSubnet(onProgress: (d, t) {
-        if (mounted) setState(() => _step = 'بفحص الشبكة… $d/$t');
+        if (mounted) setState(() => _scanProgress = 'بفحص الشبكة…  $d / $t');
       });
       for (final p in scanned) {
         byIp[p.ip] = p;
       }
-      // 2) Also catch any console already running our payload (announces on UDP 34290).
       await for (final p
           in LocalConsole.discover(window: const Duration(seconds: 3))) {
         byIp[p.ip] = p;
@@ -121,9 +142,10 @@ class _LocalLinkSheetState extends State<LocalLinkSheet> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _step = null;
+          _scanning = false;
+          _scanProgress = null;
           _error =
-              'مقدرناش نسمع الشبكة. اتأكد إنك على واي فاي المحل وإن إذن الشبكة المحلية مسموح. ($e)';
+              'مقدرناش نفحص الشبكة. اتأكد إنك على نفس واي فاي المحل وإن إذن الشبكة المحلية مسموح.';
         });
       }
       return;
@@ -131,79 +153,216 @@ class _LocalLinkSheetState extends State<LocalLinkSheet> {
     if (!mounted) return;
     setState(() {
       _busy = false;
-      _step = null;
+      _scanning = false;
+      _scanProgress = null;
+      _found
+        ..clear()
+        ..addAll(byIp.values);
+      if (_found.isEmpty) {
+        _manual = true;
+        _error =
+            'مالقيناش أجهزة. اتأكد إن البلايستيشن شغّال ومعدّل (GoldHEN) و FTP مفعّل وعلى نفس الشبكة — أو اكتب الـ IP يدوي.';
+      }
     });
-    final found = byIp.values.toList();
-    if (found.isEmpty) {
-      setState(() => _error =
-          'مالقيناش أجهزة. اتأكد إن البلايستيشن شغّال ومعدّل (GoldHEN/etaHEN) و FTP مفعّل، وعلى نفس الواي فاي.');
+  }
+
+  // ---------- linking ----------
+  Future<void> _link(String ip, String type) async {
+    if (_busy) return;
+    if (!_validIp(ip)) {
+      setState(() => _error = 'اكتب IP صحيح للجهاز، زي 192.168.1.20');
       return;
     }
-    final picked = await showModalBottomSheet<PayloadInfo>(
-      context: context,
-      builder: (sheet) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            ListTile(
-              title: Text('لقينا ${found.length} جهاز',
-                  style: const TextStyle(fontWeight: FontWeight.bold)),
-            ),
-            for (final p in found)
-              ListTile(
-                leading: const Icon(Icons.sports_esports,
-                    color: Color(0xff2fd27a)),
-                title: Text(
-                  '${p.platform == 'ps5' ? 'PS5' : 'PS4'}${p.name.isNotEmpty ? ' · ${p.name}' : ''} معدّل',
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                ),
-                subtitle: Text(p.ip, textDirection: TextDirection.ltr),
-                trailing: const Icon(Icons.link),
-                onTap: () => Navigator.pop(sheet, p),
-              ),
-          ],
-        ),
-      ),
-    );
-    if (picked != null && mounted) {
-      setState(() {
-        _ip.text = picked.ip;
-        _type = picked.platform == 'ps5' ? 'ps5' : 'ps4';
-      });
-      await _link();
+    if (type != 'ps4') {
+      setState(() => _error = 'ربط PS5 متاح من إدارة الأجهزة (ELF + السيرفر). الوضع المحلي التجريبي خاص بـ PS4.');
+      return;
     }
+    if ((widget.devices ?? []).any((d) => d['ip'] == ip &&
+        (d['paired'] != false || d['session'] != null))) {
+      setState(() => _error = 'الجهاز مرتبط بالسيرفر أو عليه جلسة. استخدم إدارة الأجهزة.');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _linking = true;
+      _error = null;
+      _type = type;
+      _ip.text = ip;
+      _log.clear();
+    });
+    // Recheck the live fleet before changing files. A saved screen may be stale.
+    if (widget.api == null) {
+      _logFinish(error: 'اتصل بالسيرفر أولًا للتحقق من الجهاز');
+      if (mounted) setState(() => _busy = false);
+      return;
+    }
+    try {
+      final fleet = await widget.api.request('/api/devices') as List;
+      if (!mounted) return;
+      if (fleet.any((d) => d is Map && d['ip'] == ip &&
+          (d['paired'] != false || d['session'] != null))) {
+        throw StateError('الجهاز مرتبط بالسيرفر أو عليه جلسة');
+      }
+    } catch (e) {
+      if (!mounted) return;
+      _logFinish(error: 'تعذر التأكد من أن الجهاز غير مرتبط: $e');
+      setState(() => _busy = false);
+      return;
+    }
+    final link = LanLink(onStep: (s) {
+      if (mounted) _logStep(s);
+    });
+    final res = await link.linkDevice(ip: ip, type: type, pluginOnly: true);
+    if (!mounted) return;
+    if (!res.ok) {
+      _logFinish(error: res.error ?? 'فشل الربط');
+      setState(() {
+        _busy = false;
+      });
+      return;
+    }
+    _logStep('بفحص نبضة البلجن…');
+    _console = LocalConsole(ip: ip, type: type, fileMode: true);
+    await _refresh();
+    if (!mounted) return;
+    _logFinish();
+    setState(() {
+      _busy = false;
+      _linking = false;
+    });
   }
 
   Future<void> _refresh() async {
-    final c = _console;
-    if (c == null) return;
-    try {
-      final s = await c.status();
-      if (mounted) setState(() => _status = s);
-    } catch (_) {}
+    final alive = await LocalConsole.probePlugin(_ip.text.trim());
+    if (mounted) setState(() => _status = {'pluginLive': alive});
   }
 
-  Future<void> _do(Future<void> Function() action, String ok) async {
-    if (_busy) return;
+  // After a successful link, save this IP onto one of the shop's devices so the dashboard's
+  // status loop (reportLocalStatus) probes it and shows it "connected", and so sessions drive it.
+  // Without this step a LAN-linked console has no IP on its record and stays "not connected".
+  List<Map<String, dynamic>> get _bindableDevices => (widget.devices ?? [])
+      .where((d) =>
+          d['isVirtual'] != true && d['type'] == 'ps4' &&
+          d['paired'] == false && d['session'] == null &&
+          (d['ip'] == null || d['ip'] == '' || d['ip'] == _ip.text.trim()))
+      .toList();
+
+  Future<void> _bindTo(Map<String, dynamic> device) async {
+    if (widget.api == null || _bindBusy) return;
     setState(() {
-      _busy = true;
-      _error = null;
+      _bindBusy = true;
+      _bindMsg = null;
     });
     try {
-      await action();
-      await _refresh();
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(ok)));
+      final latest = await widget.api.request('/api/devices');
+      final matches = (latest as List).whereType<Map>().where((d) => d['id'] == device['id']).toList();
+      final fresh = matches.isEmpty ? null : matches.first;
+      if (fresh == null || fresh['paired'] != false || fresh['isVirtual'] == true ||
+          fresh['type'] != 'ps4' || fresh['session'] != null ||
+          (fresh['ip'] != null && fresh['ip'] != '' && fresh['ip'] != _ip.text.trim()) ||
+          latest.any((d) => d is Map && d['id'] != device['id'] && d['ip'] == _ip.text.trim())) {
+        throw StateError('الجهاز مرتبط أو العنوان مستخدم؛ حدّث القائمة');
+      }
+      await widget.api.request(
+        '/api/devices/${device['id']}',
+        body: {'ip': _ip.text.trim(), 'type': _type},
+        method: 'PUT',
+      );
+      if (!mounted) return;
+      setState(() {
+        _boundDeviceId = (device['id'] as num?)?.toInt();
+        _bindMsg = 'تم حفظ عنوان الجهاز؛ جارٍ فحص القفل';
+      });
+      widget.onBound?.call();
+      final latestDevice = await widget.api.request('/api/devices/${device['id']}');
+      final current = latestDevice['device'];
+      if (current is! Map || current['paired'] != false || current['session'] != null ||
+          current['ip'] != _ip.text.trim() || current['type'] != 'ps4') {
+        throw StateError('حالة الجهاز تغيرت؛ لم نرسل أي أمر قفل');
+      }
+      final active = await LocalConsole.probePlugin(_ip.text.trim());
+      if (!mounted) return;
+      if (!active) {
+        setState(() => _bindMsg = 'تم حفظ العنوان، لكن القفل غير مؤكد؛ افتح لعبة وافحص البلجن قبل فتح الوقت.');
+        return;
+      }
+      final console = LocalConsole(ip: _ip.text.trim(), type: 'ps4', fileMode: true,
+          deviceName: '${device['name'] ?? ''}');
+      try {
+        await console.agentApply(locked: true);
+        if (mounted) setState(() => _bindMsg = 'تم حفظ العنوان وأكد البلجن أمر القفل');
+      } finally {
+        await console.dispose();
       }
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      if (mounted) setState(() => _bindMsg = 'راجع حفظ العنوان وحالة القفل: $e');
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) setState(() => _bindBusy = false);
     }
   }
 
-  int get _mins => int.tryParse(_minutes.text.trim()) ?? 0;
+  List<Widget> _assignDeviceView(ColorScheme colors) {
+    if (widget.api == null || _bindableDevices.isEmpty) return const [];
+    final bound = _boundDeviceId != null;
+    return [
+      const SizedBox(height: 18),
+      const Divider(height: 1),
+      const SizedBox(height: 14),
+      Text(
+        bound ? 'الجهاز اتربط بالقائمة' : 'اربط الـIP ده بجهاز في القايمة',
+        style: TextStyle(
+            fontWeight: FontWeight.bold, color: colors.onSurface, fontSize: 13),
+      ),
+      const SizedBox(height: 6),
+      Text(
+        'اختار جهاز PS4 غير مربوط بالسيرفر. تشغيل الوقت يتم من شاشة الكاشير فقط.',
+        style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
+      ),
+      const SizedBox(height: 10),
+      DropdownButtonFormField<int>(
+        initialValue: _boundDeviceId,
+        isExpanded: true,
+        decoration: const InputDecoration(
+          labelText: 'الجهاز',
+          border: OutlineInputBorder(),
+          isDense: true,
+        ),
+        items: [
+          for (final d in _bindableDevices)
+            DropdownMenuItem(
+              value: (d['id'] as num?)?.toInt(),
+              child: Text(
+                '${d['name'] ?? 'جهاز'}${(d['ip']?.toString().isNotEmpty ?? false) ? '  (${d['ip']})' : ''}',
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+        ],
+        onChanged: _bindBusy
+            ? null
+            : (id) {
+                final d = _bindableDevices.firstWhere(
+                  (e) => (e['id'] as num?)?.toInt() == id,
+                  orElse: () => const {},
+                );
+                if (d.isNotEmpty) _bindTo(Map<String, dynamic>.from(d));
+              },
+      ),
+      if (_bindBusy) ...[
+        const SizedBox(height: 10),
+        const Center(
+            child: SizedBox(
+                height: 18, width: 18, child: CircularProgressIndicator(strokeWidth: 2))),
+      ],
+      if (_bindMsg != null) ...[
+        const SizedBox(height: 8),
+        Text(_bindMsg!,
+            style: TextStyle(
+                fontSize: 12,
+                color: colors.onSurfaceVariant,
+                fontWeight: FontWeight.w600)),
+      ],
+    ];
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -212,252 +371,345 @@ class _LocalLinkSheetState extends State<LocalLinkSheet> {
       padding: EdgeInsets.only(
           left: 16,
           right: 16,
-          top: 4,
+          top: 2,
           bottom: 16 + MediaQuery.viewInsetsOf(context).bottom),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              children: [
-                Icon(Icons.wifi_tethering, color: colors.primary),
-                const SizedBox(width: 10),
-                const Expanded(
-                  child: Text('تحكم محلي في الجهاز',
-                      style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'الفون بيرفع البايلود للبلاي على الواي فاي ويتحكم فيه مباشرة — من غير كمبيوتر ولا نت. لازم الفون والجهاز على نفس الشبكة، و FTP + BinLoader مفعّلين في GoldHEN.',
-              style: TextStyle(
-                  color: colors.onSurfaceVariant, fontSize: 12.5, height: 1.5),
-            ),
-            const SizedBox(height: 16),
-            if (_console == null) ..._linkControls(colors) else ..._controlPanel(colors),
-            if (_step != null) ...[
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * .82),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _header(colors),
               const SizedBox(height: 14),
-              Row(
-                children: [
-                  if (_busy)
-                    const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2)),
-                  const SizedBox(width: 10),
-                  Expanded(
-                      child: Text(_step!,
-                          style: const TextStyle(fontWeight: FontWeight.w600))),
-                ],
-              ),
+              if (_console != null) ...[
+                ..._controlPanel(colors),
+                ..._assignDeviceView(colors),
+              ] else if (_linking)
+                ..._linkingView(colors)
+              else
+                ..._discoverView(colors),
+              if (_error != null) ...[
+                const SizedBox(height: 14),
+                _errorBox(_error!),
+              ],
             ],
-            if (_error != null) ...[
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: const Color(0x22ff4d5e),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: const Color(0x55ff4d5e)),
-                ),
-                child: Text(_error!,
-                    style: const TextStyle(
-                        color: Color(0xffff8a94),
-                        fontWeight: FontWeight.w600,
-                        fontSize: 13)),
-              ),
-            ],
-          ],
+          ),
         ),
       ),
     );
   }
 
-  List<Widget> _linkControls(ColorScheme colors) => [
-        SegmentedButton<String>(
-          showSelectedIcon: false,
-          segments: const [
-            ButtonSegment(value: 'ps4', label: Text('PS4')),
-            ButtonSegment(value: 'ps5', label: Text('PS5')),
-          ],
-          selected: {_type},
-          onSelectionChanged:
-              _busy ? null : (s) => setState(() => _type = s.first),
+  Widget _header(ColorScheme colors) {
+    final linked = _console != null;
+    return Row(
+      children: [
+        Container(
+          width: 42,
+          height: 42,
+          decoration: BoxDecoration(
+            color: colors.primary.withValues(alpha: .14),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Icon(linked ? Icons.sports_esports : Icons.wifi_tethering,
+              color: colors.primary),
         ),
-        const SizedBox(height: 12),
-        FilledButton.icon(
-          onPressed: _busy ? null : _search,
-          style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 14)),
-          icon: const Icon(Icons.wifi_find),
-          label: const Text('بحث عن البلايستيشن في الشبكة',
-              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(linked ? 'فحص تثبيت البلجن' : 'ربط جهاز جديد',
+                  style: const TextStyle(
+                      fontSize: 17, fontWeight: FontWeight.w800)),
+              Text(
+                linked
+                    ? '${_ip.text}  ·  ${_type.toUpperCase()}'
+                    : 'تثبيت البلجن المحلي التجريبي على PS4 عبر شبكة المحل',
+                style: TextStyle(
+                    color: colors.onSurfaceVariant, fontSize: 12, height: 1.4),
+                textDirection: linked ? TextDirection.ltr : null,
+                textAlign: linked ? TextAlign.start : null,
+              ),
+            ],
+          ),
         ),
-        const SizedBox(height: 10),
-        Text('أو اكتب الـ IP يدوي:',
+      ],
+    );
+  }
+
+  // ===== discover / pick =====
+  List<Widget> _discoverView(ColorScheme colors) {
+    return [
+      // Device type as two clear cards (like the competitor, cleaner).
+      Row(
+        children: [
+          Expanded(
+              child: _typeCard(colors,
+                  value: 'ps4',
+                  title: 'بلايستيشن 4',
+                  subtitle: 'معدّل · GoldHEN')),
+          const SizedBox(width: 10),
+          Expanded(
+              child: _typeCard(colors,
+                  value: 'ps5',
+                  title: 'بلايستيشن 5',
+                  subtitle: 'الربط من إدارة الأجهزة')),
+        ],
+      ),
+      const SizedBox(height: 16),
+      FilledButton.icon(
+        onPressed: _busy ? null : _scan,
+        style: FilledButton.styleFrom(
+            padding: const EdgeInsets.symmetric(vertical: 14)),
+        icon: _scanning
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(
+                    strokeWidth: 2, color: Colors.white))
+            : const Icon(Icons.wifi_find),
+        label: Text(_scanning ? 'بدوّر على الجهاز…' : 'ابحث عن الجهاز في الشبكة',
+            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+      ),
+      if (_scanProgress != null) ...[
+        const SizedBox(height: 8),
+        Text(_scanProgress!,
+            textAlign: TextAlign.center,
             style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12.5)),
-        const SizedBox(height: 6),
+      ],
+      if (_found.isNotEmpty) ...[
+        const SizedBox(height: 14),
+        Text('لقينا ${_found.length} جهاز — اختار اللي عايز تربطه:',
+            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+        const SizedBox(height: 8),
+        for (final p in _found) _foundTile(colors, p),
+      ],
+      const SizedBox(height: 14),
+      // Manual IP (collapsed by default).
+      if (!_manual)
+        Align(
+          alignment: Alignment.center,
+          child: TextButton.icon(
+            onPressed: _busy ? null : () => setState(() => _manual = true),
+            icon: const Icon(Icons.keyboard_outlined, size: 18),
+            label: const Text('مش لاقيه؟ اكتب الـ IP يدوي'),
+          ),
+        )
+      else ...[
         TextField(
           controller: _ip,
           enabled: !_busy,
           keyboardType: TextInputType.number,
+          textDirection: TextDirection.ltr,
           decoration: const InputDecoration(
             labelText: 'IP الجهاز على الشبكة',
             hintText: '192.168.1.20',
             border: OutlineInputBorder(),
             prefixIcon: Icon(Icons.lan_outlined),
           ),
-        ),
-        const SizedBox(height: 16),
-        FilledButton.icon(
-          onPressed: _busy ? null : _link,
-          style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 14)),
-          icon: const Icon(Icons.wifi_tethering),
-          label: const Text('ارفع وشغّل واتحكم',
-              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
-        ),
-      ];
-
-  List<Widget> _controlPanel(ColorScheme colors) {
-    final st = _status ?? const {};
-    final state = '${st['state'] ?? ''}';
-    final remaining = (st['remainingSeconds'] as num?)?.toInt();
-    final running = state == 'running' || state == 'paused';
-    String remText() {
-      if (remaining == null) return '—';
-      final m = remaining ~/ 60, s = remaining % 60;
-      return '$m:${s.toString().padLeft(2, '0')}';
-    }
-
-    return [
-      Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: colors.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: Column(
-          children: [
-            Row(
-              children: [
-                Icon(Icons.sports_esports, color: colors.primary),
-                const SizedBox(width: 8),
-                Text('${_ip.text}  ·  ${_type.toUpperCase()}',
-                    style: const TextStyle(fontWeight: FontWeight.w700)),
-                const Spacer(),
-                _statusChip(colors, state),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Text(remText(),
-                style: TextStyle(
-                    fontSize: 40,
-                    fontWeight: FontWeight.w800,
-                    color: colors.primary,
-                    fontFeatures: const [])),
-            Text(running ? 'الوقت المتبقي' : 'مفيش جلسة شغّالة',
-                style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12)),
-          ],
-        ),
-      ),
-      const SizedBox(height: 14),
-      if (!running) ...[
-        TextField(
-          controller: _minutes,
-          keyboardType: TextInputType.number,
-          decoration: const InputDecoration(
-            labelText: 'مدة الجلسة (دقيقة)',
-            border: OutlineInputBorder(),
-            prefixIcon: Icon(Icons.timer_outlined),
-          ),
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          children: [
-            for (final m in const [30, 60, 90, 120])
-              ActionChip(
-                label: Text('$m'),
-                onPressed: () => setState(() => _minutes.text = '$m'),
-              ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        FilledButton.icon(
-          onPressed: _busy || _mins < 1
-              ? null
-              : () => _do(() => _console!.startSession(_mins), 'بدأت الجلسة'),
-          style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 14)),
-          icon: const Icon(Icons.play_arrow),
-          label: const Text('ابدأ الجلسة',
-              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
-        ),
-      ] else ...[
-        Row(
-          children: [
-            Expanded(
-              child: OutlinedButton.icon(
-                onPressed: _busy
-                    ? null
-                    : () => _do(() => _console!.extend(15), 'اتمدّدت ١٥ دقيقة'),
-                icon: const Icon(Icons.add),
-                label: const Text('+١٥ د'),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: state == 'paused'
-                  ? OutlinedButton.icon(
-                      onPressed: _busy
-                          ? null
-                          : () => _do(() => _console!.resume(), 'اتكمّلت'),
-                      icon: const Icon(Icons.play_arrow),
-                      label: const Text('كمّل'),
-                    )
-                  : OutlinedButton.icon(
-                      onPressed: _busy
-                          ? null
-                          : () => _do(() => _console!.pause(), 'اتوقفت مؤقتًا'),
-                      icon: const Icon(Icons.pause),
-                      label: const Text('وقفة'),
-                    ),
-            ),
-          ],
+          onSubmitted: (v) => _link(v.trim(), _type),
         ),
         const SizedBox(height: 10),
         FilledButton.icon(
-          onPressed: _busy
-              ? null
-              : () => _do(() => _console!.stop(), 'اتقفلت الجلسة'),
+          onPressed: _busy ? null : () => _link(_ip.text.trim(), _type),
           style: FilledButton.styleFrom(
-              backgroundColor: const Color(0xffff4d5e),
               padding: const EdgeInsets.symmetric(vertical: 14)),
-          icon: const Icon(Icons.stop),
-          label: const Text('إنهاء وقفل الجهاز',
+          icon: const Icon(Icons.link),
+          label: const Text('اربط الجهاز ده',
               style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
         ),
       ],
     ];
   }
 
-  Widget _statusChip(ColorScheme colors, String state) {
-    final (label, color) = switch (state) {
-      'running' => ('شغّال', const Color(0xff2fd27a)),
-      'paused' => ('وقفة', const Color(0xffffb020)),
-      _ => ('متاح', colors.onSurfaceVariant),
-    };
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-          color: color.withOpacity(.18),
-          borderRadius: BorderRadius.circular(999)),
-      child: Text(label,
-          style: TextStyle(
-              color: color, fontWeight: FontWeight.w800, fontSize: 12)),
+  Widget _typeCard(ColorScheme colors,
+      {required String value,
+      required String title,
+      required String subtitle}) {
+    final selected = _type == value;
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: _busy ? null : () => setState(() => _type = value),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 12),
+        decoration: BoxDecoration(
+          color: selected
+              ? colors.primary.withValues(alpha: .14)
+              : colors.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: selected ? colors.primary : Colors.transparent,
+            width: 1.5,
+          ),
+        ),
+        child: Column(
+          children: [
+            Icon(Icons.videogame_asset,
+                color: selected ? colors.primary : colors.onSurfaceVariant),
+            const SizedBox(height: 6),
+            Text(title,
+                style: const TextStyle(
+                    fontWeight: FontWeight.w800, fontSize: 14)),
+            const SizedBox(height: 2),
+            Text(subtitle,
+                style: TextStyle(
+                    color: colors.onSurfaceVariant, fontSize: 11)),
+          ],
+        ),
+      ),
     );
   }
+
+  Widget _foundTile(ColorScheme colors, PayloadInfo p) {
+    final isPs5 = p.platform == 'ps5';
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: ListTile(
+        shape:
+            RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        leading: CircleAvatar(
+          backgroundColor: const Color(0xff2fd27a).withValues(alpha: .18),
+          child: const Icon(Icons.sports_esports, color: Color(0xff2fd27a)),
+        ),
+        title: Text(
+          '${isPs5 ? 'PS5' : 'PS4'}${p.name.isNotEmpty ? ' · ${p.name}' : ''} معدّل',
+          style: const TextStyle(fontWeight: FontWeight.w700),
+        ),
+        subtitle: Text(p.ip, textDirection: TextDirection.ltr),
+        trailing: FilledButton(
+          onPressed:
+              _busy ? null : () => _link(p.ip, isPs5 ? 'ps5' : 'ps4'),
+          child: const Text('اربط'),
+        ),
+      ),
+    );
+  }
+
+  // ===== linking log =====
+  List<Widget> _linkingView(ColorScheme colors) {
+    final failed = _log.any((s) => s.state == _StepState.error);
+    return [
+      Container(
+        constraints: const BoxConstraints(maxHeight: 220),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: colors.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Scrollbar(
+          controller: _logScroll,
+          child: ListView.separated(
+            controller: _logScroll,
+            shrinkWrap: true,
+            itemCount: _log.length,
+            separatorBuilder: (_, _) => const SizedBox(height: 10),
+            itemBuilder: (_, i) => _logRow(colors, _log[i]),
+          ),
+        ),
+      ),
+      const SizedBox(height: 14),
+      if (failed)
+        Row(
+          children: [
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: _busy
+                    ? null
+                    : () => setState(() {
+                          _linking = false;
+                          _log.clear();
+                        }),
+                icon: const Icon(Icons.arrow_back),
+                label: const Text('رجوع'),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: FilledButton.icon(
+                onPressed:
+                    _busy ? null : () => _link(_ip.text.trim(), _type),
+                icon: const Icon(Icons.refresh),
+                label: const Text('جرّب تاني'),
+              ),
+            ),
+          ],
+        ),
+    ];
+  }
+
+  Widget _logRow(ColorScheme colors, _LogStep s) {
+    final Widget icon = switch (s.state) {
+      _StepState.active => const SizedBox(
+          width: 18,
+          height: 18,
+          child: CircularProgressIndicator(strokeWidth: 2)),
+      _StepState.done =>
+        const Icon(Icons.check_circle, color: Color(0xff2fd27a), size: 20),
+      _StepState.error =>
+        const Icon(Icons.error, color: Color(0xffff4d5e), size: 20),
+    };
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        icon,
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(
+            s.text,
+            style: TextStyle(
+              fontSize: 13.5,
+              height: 1.4,
+              fontWeight:
+                  s.state == _StepState.active ? FontWeight.w700 : FontWeight.w500,
+              color: s.state == _StepState.error
+                  ? const Color(0xffff8a94)
+                  : colors.onSurface,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  List<Widget> _controlPanel(ColorScheme colors) => [
+    ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: Icon(_status?['pluginLive'] == true ? Icons.check_circle : Icons.info_outline,
+          color: _status?['pluginLive'] == true ? Colors.green : colors.primary),
+      title: Text(_status?['pluginLive'] == true ? 'نبضة البلجن حية' : 'تم تثبيت البلجن؛ لم نتأكد من النبضة'),
+      subtitle: const Text('افتح لعبة ثم افحص النبضة. اربط الجهاز بالقائمة وأدر الوقت من الكاشير.'),
+    ),
+    OutlinedButton.icon(onPressed: _refresh, icon: const Icon(Icons.refresh), label: const Text('فحص النبضة')),
+  ];
+
+  Widget _errorBox(String msg) => Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: const Color(0x22ff4d5e),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: const Color(0x55ff4d5e)),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Icon(Icons.info_outline, color: Color(0xffff8a94), size: 20),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(msg,
+                  style: const TextStyle(
+                      color: Color(0xffff8a94),
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
+                      height: 1.4)),
+            ),
+          ],
+        ),
+      );
 }
