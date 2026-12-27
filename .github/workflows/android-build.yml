@@ -1,0 +1,30 @@
+# Builds the Android APK on GitHub's Linux runners and uploads it as an artifact.
+# Assumes the Flutter project (folder `app`) is at the repo root.
+name: Build Android
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.4'
+      - name: Get packages
+        working-directory: app
+        run: flutter pub get
+      - name: Build APK (Release)
+        working-directory: app
+        run: flutter build apk --release --dart-define=SHOP_SERVER=https://cybertime.runasp.net
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CyberTime-Android
+          path: app/build/app/outputs/flutter-apk/app-release.apk
