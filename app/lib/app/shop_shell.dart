@@ -39,6 +39,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   // locally (synced to the cloud when it can). Keyed by device id. Only used when the server refuses.
   final Map<int, Map<String, dynamic>> _localSess = {};
   final List<Map<String, dynamic>> _localInvoices = []; // completed local sessions (today's local revenue)
+  final Map<int, int> _pendingBill = {}; // deviceId → piastres owed, shown on the console until cleared
   static const _localKey = 'ct-local-sessions-v1';
   // Out-of-control alarms: a siren + a banner when a device drops or is tampered with.
   List<Map<String, dynamic>> alarms = [];
@@ -254,13 +255,16 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
       final rem = (session?['remainingSeconds'] as num?)?.toInt() ?? 0;
       final state = '${session?['state'] ?? ''}';
       final running = session != null && state != 'ended' && rem > 0;
+      final did = (d['id'] as num?)?.toInt();
+      final bill = running ? 0 : (_pendingBill[did] ?? 0);
       final console = LocalConsole(
           ip: ip,
           type: type,
           fileMode: true,
           deviceName: '${d['name'] ?? ''}');
       try {
-        await console.agentApply(locked: !running, seconds: running ? rem : 0);
+        await console.agentApply(
+            locked: !running, seconds: running ? rem : 0, billPiastres: bill);
       } catch (_) {
       } finally {
         console.dispose();
@@ -302,6 +306,13 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
       for (final e in (j['invoices'] as List? ?? const [])) {
         _localInvoices.add(Map<String, dynamic>.from(e as Map));
       }
+      final bills = j['bills'];
+      if (bills is Map) {
+        bills.forEach((k, v) {
+          final id = int.tryParse('$k');
+          if (id != null) _pendingBill[id] = (v as num).toInt();
+        });
+      }
     } catch (_) {}
   }
 
@@ -312,6 +323,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
           value: jsonEncode({
             'sessions': _localSess.values.toList(),
             'invoices': _localInvoices,
+            'bills': _pendingBill.map((k, v) => MapEntry('$k', v)),
           }));
     } catch (_) {}
   }
@@ -388,6 +400,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
       'total': total,
       'atMs': DateTime.now().millisecondsSinceEpoch,
     });
+    if (total > 0) _pendingBill[deviceId] = total; // keep it on the console until the cashier clears it
     Map<String, dynamic>? dev;
     for (final d in devices) {
       if ((d['id'] as num?)?.toInt() == deviceId) {
@@ -395,7 +408,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         dev = d;
       }
     }
-    if (dev != null) unawaited(_driveConsole(dev, locked: true));
+    if (dev != null) unawaited(_driveConsole(dev, locked: true, bill: total));
     unawaited(_saveLocal());
   }
 
@@ -442,6 +455,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
           open ? 0 : now.add(Duration(minutes: mins)).millisecondsSinceEpoch,
       'total': 0,
     };
+    _pendingBill.remove(id); // opening a new session clears the previous bill (it's been settled)
     await _saveLocal();
     _overlayLocal();
     if (mounted) setState(() {});
@@ -1370,7 +1384,9 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
             ),
           ],
           const Spacer(),
-          action('ربط محلي', Icons.wifi_tethering, () => showLocalLinkSheet(context)),
+          if (!kIsWeb)
+            action('ربط محلي', Icons.wifi_tethering,
+                () => showLocalLinkSheet(context)),
           action('المخزن', Icons.inventory_2_outlined, openStock),
           if (hasPermission('revenue'))
             action('الإيراد', Icons.insights_outlined, openRevenue),
@@ -1510,12 +1526,16 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
           icon: const Icon(Icons.refresh, size: 18),
           label: const Text('تحديث'),
         ),
-        const SizedBox(width: 8),
-        FilledButton.tonalIcon(
-          onPressed: openSearch,
-          icon: const Icon(Icons.wifi_find_outlined, size: 18),
-          label: const Text('ربط الأجهزة'),
-        ),
+        // Device linking is a LAN operation (scan + FTP) — only on the native apps (phone/desktop),
+        // never on the web dashboard, which can't reach the shop LAN. Keep the board clean on the web.
+        if (!kIsWeb) ...[
+          const SizedBox(width: 8),
+          FilledButton.tonalIcon(
+            onPressed: openSearch,
+            icon: const Icon(Icons.wifi_find_outlined, size: 18),
+            label: const Text('ربط الأجهزة'),
+          ),
+        ],
       ],
     );
   }
@@ -1801,16 +1821,18 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         padding: const EdgeInsets.fromLTRB(12, 14, 12, 24),
         children: [
           alarmBanner(colors),
-          Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: OutlinedButton.icon(
-              onPressed: () => showLocalLinkSheet(context),
-              icon: const Icon(Icons.wifi_tethering),
-              label: const Text('ربط جهاز محليًا (ارفع البايلود من الفون)'),
-              style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 12)),
+          // LAN linking belongs on the phone/desktop apps, not the web dashboard.
+          if (!kIsWeb)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: OutlinedButton.icon(
+                onPressed: () => showLocalLinkSheet(context),
+                icon: const Icon(Icons.wifi_tethering),
+                label: const Text('ربط جهاز محليًا (ارفع البايلود من الفون)'),
+                style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 12)),
+              ),
             ),
-          ),
           if (old)
             Card(
               child: ListTile(
@@ -2744,6 +2766,8 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final res = await call('/api/devices/${row['id']}/session', request);
     if (res != null) {
       snack('بدأت الجلسة على ${row['name'] ?? 'الجهاز'}');
+      _pendingBill.remove((row['id'] as num?)?.toInt()); // new session settles the old bill
+      unawaited(_saveLocal());
       // Unlock the console immediately over the LAN (don't wait for the next agent cycle).
       final secs = (res['remainingSeconds'] as num?)?.toInt() ??
           (((request['minutes'] as num?)?.toInt() ?? 60) * 60);
@@ -2761,7 +2785,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   // Direct, immediate console control over the LAN — used on start/stop so the lock/unlock lands at once
   // instead of waiting for the periodic agent cycle. No server in the path.
   Future<void> _driveConsole(Map<String, dynamic> row,
-      {required bool locked, int seconds = 0}) async {
+      {required bool locked, int seconds = 0, int bill = 0}) async {
     if (kIsWeb) return;
     final type = '${row['type']}';
     if (type != 'ps4' && type != 'ps5') return;
@@ -2770,7 +2794,8 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final console = LocalConsole(
         ip: ip, type: type, fileMode: true, deviceName: '${row['name'] ?? ''}');
     try {
-      await console.agentApply(locked: locked, seconds: seconds);
+      await console.agentApply(
+          locked: locked, seconds: seconds, billPiastres: bill);
     } catch (_) {
     } finally {
       console.dispose();

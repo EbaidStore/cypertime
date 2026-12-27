@@ -390,6 +390,7 @@ class LocalConsole {
   bool _paused = false;
   int _pausedRemaining = 0;
   int _lastHb = -1;        // last heartbeat counter seen (to tell the plugin is live)
+  int _billPiastres = 0;   // amount owed (piastres) to show on the locked panel until the cashier clears it
 
   // The console shows the panel whenever it is NOT running with time left. The key changes when the
   // panel content should change, so the payload re-fetches only then (0 = clear, play the game).
@@ -586,6 +587,7 @@ class LocalConsole {
       'state': _paused ? 'paused' : (rem > 0 ? 'running' : 'idle'),
       'remainingSeconds': rem,
       'deviceName': deviceName,
+      'billPiastres': _billPiastres,
     };
     final bytes = await _overlayBytes();
     if (bytes == null) return; // playing with time: nothing to draw
@@ -607,8 +609,10 @@ class LocalConsole {
   /// left. This is how each console is driven locally with NO server in the control path: the app runs on
   /// the shop LAN and can reach the PS4, while the cloud can't. Called every refresh cycle and on
   /// start/stop so a console locks by default and unlocks only while a paid session is running.
-  Future<void> agentApply({required bool locked, int seconds = 0}) async {
+  Future<void> agentApply(
+      {required bool locked, int seconds = 0, int billPiastres = 0}) async {
     _paused = false;
+    _billPiastres = billPiastres;
     _end = locked ? null : DateTime.now().add(Duration(seconds: seconds));
     final ch = _Ftp(ip, LanLink.ftpPort(type));
     try {
@@ -811,21 +815,23 @@ class LocalConsole {
     if (state == 'running' && remaining > 0) return null;
 
     final sub = deviceName.isEmpty ? null : deviceName;
-    String title, msg;
+    // Amount owed (piastres) that the app/server wants shown until the cashier clears it.
+    final billP = (st['billPiastres'] as num?)?.toInt() ?? 0;
     String? total;
+    if (billP > 0) {
+      final egp = billP / 100;
+      final s = (billP % 100 == 0) ? egp.toStringAsFixed(0) : egp.toStringAsFixed(2);
+      total = '$s ج.م';
+    }
+    String title, msg;
     if (state == 'paused') {
       title = 'الوقت متوقف مؤقتًا';
-      msg = 'لاستكمال اللعب، توجّه إلى الكاشير';
-    } else if (state == 'running' || state == 'ended' || state == 'expired') {
+      msg = total != null
+          ? 'ادفع الحساب عند الكاشير لاستكمال اللعب'
+          : 'لاستكمال اللعب، توجّه إلى الكاشير';
+    } else if (total != null) {
       title = 'انتهى الوقت';
-      msg = 'لزيادة الوقت أو دفع الحساب، توجّه إلى الكاشير';
-      final played = (st['elapsedSeconds'] as num?)?.toInt() ??
-          (st['billableSeconds'] as num?)?.toInt() ??
-          0;
-      if (hourlyRate > 0 && played > 0) {
-        final amount = (hourlyRate * played / 3600).ceil();
-        total = 'المطلوب دفعه:  $amount ج.م';
-      }
+      msg = 'ادفع الحساب عند الكاشير لاستكمال اللعب';
     } else {
       title = 'لا يوجد وقت';
       msg = 'لفتح الوقت، توجّه إلى الكاشير';
@@ -865,56 +871,80 @@ Future<Uint8List> buildOverlayCto1(
     String? subtitle,
     required String message,
     String? total}) async {
-  const w = 600;
-  var h = 150;
-  if (subtitle != null) h += 30;
-  if (total != null) h += 70;
-  h += 60; // message line
+  const w = 700;
+  final hasSub = subtitle != null && subtitle.isNotEmpty;
+  final hasTotal = total != null && total.isNotEmpty;
+  var h = 150; // badge + title
+  if (hasSub) h += 34;
+  if (hasTotal) h += 112;
+  h += 58; // message
+  h += 26; // bottom padding
 
-  const bg = ui.Color(0xFF0C142C), blue = ui.Color(0xFF3858A0);
-  const text = ui.Color(0xFFEAF0FF), dim = ui.Color(0xFF9FB2D8),
-      red = ui.Color(0xFFE42E3A);
+  const bg = ui.Color(0xFF0B1326), bg2 = ui.Color(0xFF16254A);
+  const accent = ui.Color(0xFF3B82F6);
+  const text = ui.Color(0xFFF1F5FF), dim = ui.Color(0xFFA7B8DC);
+  const alert = ui.Color(0xFFE4443A), gold = ui.Color(0xFFFFC24B);
+  const goldInk = ui.Color(0xFF241A04);
 
   final rec = ui.PictureRecorder();
   final canvas = ui.Canvas(rec);
   final rect = ui.Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble());
-  final rr = ui.RRect.fromRectAndRadius(rect, const ui.Radius.circular(16));
-  canvas.drawRRect(rr, ui.Paint()..color = bg);
+  final rr = ui.RRect.fromRectAndRadius(rect, const ui.Radius.circular(22));
+  canvas.drawRRect(
+      rr,
+      ui.Paint()
+        ..shader = ui.Gradient.linear(
+            const ui.Offset(0, 0), ui.Offset(0, h.toDouble()), [bg2, bg]));
   canvas.save();
   canvas.clipRRect(rr);
-  canvas.drawRect(ui.Rect.fromLTWH(0, 0, w.toDouble(), 6), ui.Paint()..color = blue);
+  canvas.drawRect(ui.Rect.fromLTWH(0, 0, w.toDouble(), 7),
+      ui.Paint()..color = (hasTotal ? gold : accent));
   canvas.restore();
   canvas.drawRRect(
-      ui.RRect.fromRectAndRadius(rect.deflate(1.5), const ui.Radius.circular(15)),
+      ui.RRect.fromRectAndRadius(rect.deflate(2), const ui.Radius.circular(20)),
       ui.Paint()
-        ..color = blue
+        ..color = accent
         ..style = ui.PaintingStyle.stroke
-        ..strokeWidth = 2.5);
+        ..strokeWidth = 3);
 
-  void line(String s, double y, double size, ui.Color color, bool bold) {
+  void line(String s, double y, double size, ui.Color color, bool bold,
+      {double? boxWidth}) {
+    final bw = boxWidth ?? (w.toDouble() - 60);
     final pb = ui.ParagraphBuilder(ui.ParagraphStyle(
         textAlign: ui.TextAlign.center,
         textDirection: ui.TextDirection.rtl,
         fontSize: size,
-        fontWeight: bold ? ui.FontWeight.w800 : ui.FontWeight.w400))
+        fontWeight: bold ? ui.FontWeight.w800 : ui.FontWeight.w500))
       ..pushStyle(ui.TextStyle(color: color))
       ..addText(s);
-    final p = pb.build()..layout(ui.ParagraphConstraints(width: w.toDouble() - 48));
-    canvas.drawParagraph(p, ui.Offset(24, y));
+    final p = pb.build()..layout(ui.ParagraphConstraints(width: bw));
+    canvas.drawParagraph(p, ui.Offset((w - bw) / 2, y));
   }
 
-  var y = 36.0;
-  line(title, y, 34, text, true);
-  y += 48;
-  if (subtitle != null) {
+  // Alert badge: a filled circle with "!" (gold when there's a bill to pay, red otherwise).
+  canvas.drawCircle(ui.Offset(w / 2, 58), 31,
+      ui.Paint()..color = (hasTotal ? gold : alert));
+  line('!', 34, 42, (hasTotal ? goldInk : text), true);
+
+  var y = 102.0;
+  line(title, y, 36, text, true);
+  y += 50;
+  if (hasSub) {
     line(subtitle, y, 20, dim, false);
     y += 34;
   }
-  if (total != null) {
-    line(total, y, 30, red, true);
-    y += 60;
+  if (hasTotal) {
+    final boxW = w - 140.0;
+    const boxH = 92.0;
+    final br = ui.RRect.fromRectAndRadius(
+        ui.Rect.fromLTWH((w - boxW) / 2, y, boxW, boxH),
+        const ui.Radius.circular(16));
+    canvas.drawRRect(br, ui.Paint()..color = gold);
+    line('المطلوب دفعه', y + 14, 19, goldInk, false, boxWidth: boxW);
+    line(total, y + 40, 38, goldInk, true, boxWidth: boxW);
+    y += boxH + 22;
   }
-  line(message, y, 22, dim, false);
+  line(message, y, 23, dim, false);
 
   final img = await rec.endRecording().toImage(w, h);
   final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
