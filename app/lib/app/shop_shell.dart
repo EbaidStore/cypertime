@@ -34,6 +34,12 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   ShopApi? api;
   Map<String, dynamic>? profile;
   List<Map<String, dynamic>> devices = [];
+  // In-app standalone sessions: for a LAN console the cloud server can't reach/pair, the APP itself is
+  // the server — it opens, counts down and locks the console directly over the LAN and keeps the record
+  // locally (synced to the cloud when it can). Keyed by device id. Only used when the server refuses.
+  final Map<int, Map<String, dynamic>> _localSess = {};
+  final List<Map<String, dynamic>> _localInvoices = []; // completed local sessions (today's local revenue)
+  static const _localKey = 'ct-local-sessions-v1';
   // Out-of-control alarms: a siren + a banner when a device drops or is tampered with.
   List<Map<String, dynamic>> alarms = [];
   final Set<int> _sirened = {};
@@ -59,6 +65,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(syncCache.load());
+    unawaited(_loadLocal()); // restore any in-app local sessions from before a restart
     // Surface how many offline ops are waiting/failed as soon as the app opens.
     unawaited(sync.refreshCounts());
     unawaited(restore().then((_) {
@@ -76,11 +83,12 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         // Only repaint the live clock when a session is actually counting down.
         // When every device is idle/paused/open-time there is nothing to tick, so we
         // skip the per-second full board rebuild and save CPU/battery while the shop is quiet.
+        _tickLocal(); // count down + auto-lock/bill any in-app local session
         final counting = devices.any((d) {
           final s = d['session'];
           return s is Map && s['state'] == 'running' && s['openTime'] != true;
         });
-        if (counting) setState(() {});
+        if (counting || _localSess.isNotEmpty) setState(() {});
         if (ticks % 10 == 0) unawaited(refresh());
         if (ticks % 15 == 0) unawaited(reportLocalStatus());
         ticks++;
@@ -279,6 +287,167 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     } finally {
       s?.destroy();
     }
+  }
+
+  // ===== In-app standalone session engine (no server needed to control a LAN console) =====
+  Future<void> _loadLocal() async {
+    try {
+      final raw = await storage.read(key: _localKey);
+      if (raw == null) return;
+      final j = jsonDecode(raw) as Map<String, dynamic>;
+      for (final e in (j['sessions'] as List? ?? const [])) {
+        final m = Map<String, dynamic>.from(e as Map);
+        _localSess[(m['deviceId'] as num).toInt()] = m;
+      }
+      for (final e in (j['invoices'] as List? ?? const [])) {
+        _localInvoices.add(Map<String, dynamic>.from(e as Map));
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _saveLocal() async {
+    try {
+      await storage.write(
+          key: _localKey,
+          value: jsonEncode({
+            'sessions': _localSess.values.toList(),
+            'invoices': _localInvoices,
+          }));
+    } catch (_) {}
+  }
+
+  // Build the live session object the board/card reads, with a fresh remaining time.
+  Map<String, dynamic> _liveLocal(Map<String, dynamic> ls) {
+    final open = ls['openTime'] == true;
+    int rem = 0;
+    if (!open) {
+      final endMs = (ls['endsAtMs'] as num).toInt();
+      rem = ((endMs - DateTime.now().millisecondsSinceEpoch) / 1000).round();
+      if (rem < 0) rem = 0;
+    }
+    return {
+      'id': ls['id'],
+      'state': 'running',
+      'openTime': open,
+      'remainingSeconds': rem,
+      'plannedMinutes': ls['plannedMinutes'],
+      'rate': ls['rate'],
+      'total': ls['total'] ?? 0,
+      '_local': true,
+    };
+  }
+
+  // Re-inject local sessions onto the device rows after every refresh (the server overwrites `devices`).
+  // If the server itself now reports a (non-local) session for a device, the server wins.
+  void _overlayLocal() {
+    for (final d in devices) {
+      final id = (d['id'] as num?)?.toInt();
+      if (id == null) continue;
+      final s = d['session'];
+      if (s is Map && s['_local'] != true) {
+        _localSess.remove(id);
+        continue;
+      }
+      final ls = _localSess[id];
+      if (ls != null) d['session'] = _liveLocal(ls);
+    }
+  }
+
+  // Called every second: refresh remaining time and auto-lock + bill any session whose time ran out.
+  void _tickLocal() {
+    if (_localSess.isEmpty) return;
+    var changed = false;
+    for (final id in _localSess.keys.toList()) {
+      final ls = _localSess[id]!;
+      if (ls['openTime'] == true) continue;
+      final rem =
+          (ls['endsAtMs'] as num).toInt() - DateTime.now().millisecondsSinceEpoch;
+      if (rem <= 0) {
+        _endLocal(id);
+        changed = true;
+      }
+    }
+    _overlayLocal();
+    if (changed) unawaited(_saveLocal());
+  }
+
+  // End a local session: record a local invoice (today's revenue), clear the card, lock the console.
+  void _endLocal(int deviceId) {
+    final ls = _localSess.remove(deviceId);
+    if (ls == null) return;
+    final open = ls['openTime'] == true;
+    final startMs = (ls['startedAtMs'] as num).toInt();
+    final mins = open
+        ? ((DateTime.now().millisecondsSinceEpoch - startMs) / 60000).ceil()
+        : (ls['plannedMinutes'] as num).toInt();
+    final rate = (ls['rate'] as num?)?.toInt() ?? 0; // piastres per hour
+    final total = (rate * mins / 60).round();
+    _localInvoices.add({
+      'deviceId': deviceId,
+      'minutes': mins,
+      'total': total,
+      'atMs': DateTime.now().millisecondsSinceEpoch,
+    });
+    Map<String, dynamic>? dev;
+    for (final d in devices) {
+      if ((d['id'] as num?)?.toInt() == deviceId) {
+        d['session'] = null;
+        dev = d;
+      }
+    }
+    if (dev != null) unawaited(_driveConsole(dev, locked: true));
+    unawaited(_saveLocal());
+  }
+
+  // Total of today's locally-recorded sessions (piastres), to add to the board's revenue figure.
+  int _localRevenueToday() {
+    final startOfDay =
+        DateTime(DateTime.now().year, DateTime.now().month, DateTime.now().day)
+            .millisecondsSinceEpoch;
+    var sum = 0;
+    for (final inv in _localInvoices) {
+      if ((inv['atMs'] as num?)?.toInt() != null &&
+          (inv['atMs'] as num).toInt() >= startOfDay) {
+        sum += (inv['total'] as num?)?.toInt() ?? 0;
+      }
+    }
+    return sum;
+  }
+
+  // Open a session entirely in-app for a reachable LAN console (used when the cloud server can't pair it).
+  Future<bool> _openLocalSession(
+      Map<String, dynamic> row, Map<String, dynamic> request) async {
+    if (kIsWeb) return false;
+    final id = (row['id'] as num?)?.toInt();
+    final type = '${row['type']}';
+    final ip = row['ip']?.toString() ?? '';
+    if (id == null || (type != 'ps4' && type != 'ps5') || ip.isEmpty) {
+      return false;
+    }
+    if (!await _probeConsole(ip, type)) return false;
+    final mins = (request['minutes'] as num?)?.toInt();
+    final open = mins == null;
+    final rate = (request['rate'] as num?)?.toInt() ??
+        (row['hourlyRate'] as num?)?.toInt() ??
+        0;
+    final now = DateTime.now();
+    _localSess[id] = {
+      'deviceId': id,
+      'id': -now.millisecondsSinceEpoch,
+      'openTime': open,
+      'plannedMinutes': mins ?? 0,
+      'rate': rate,
+      'startedAtMs': now.millisecondsSinceEpoch,
+      'endsAtMs':
+          open ? 0 : now.add(Duration(minutes: mins)).millisecondsSinceEpoch,
+      'total': 0,
+    };
+    await _saveLocal();
+    _overlayLocal();
+    if (mounted) setState(() {});
+    await _driveConsole(row,
+        locked: false, seconds: open ? 24 * 3600 : mins * 60);
+    return true;
   }
 
   Future<void> restore() async {
@@ -505,6 +674,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         validatedAt = now;
         stale = false;
         error = null;
+        _overlayLocal(); // the server overwrote `devices` — re-apply any in-app local sessions
       });
       handleAlarms();
       // A successful refresh proves the server is reachable → drain any queued offline ops
@@ -1302,7 +1472,9 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         cell(
           Icons.account_balance_wallet_outlined,
           'إيراد النهاردة',
-          stats == null ? '—' : egpLabel(stats['todayTotal']),
+          (stats == null && _localRevenueToday() == 0)
+              ? '—'
+              : egpLabel(((stats?['todayTotal'] as num?)?.toInt() ?? 0) + _localRevenueToday()),
           1,
         ),
       ],
@@ -1706,7 +1878,9 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
               stat(
                 colors,
                 Icons.account_balance_wallet_outlined,
-                stats == null ? '—' : egpLabel(stats['todayTotal']),
+                (stats == null && _localRevenueToday() == 0)
+              ? '—'
+              : egpLabel(((stats?['todayTotal'] as num?)?.toInt() ?? 0) + _localRevenueToday()),
                 'إيراد اليوم',
               ),
               stat(
@@ -2575,6 +2749,12 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
           (((request['minutes'] as num?)?.toInt() ?? 60) * 60);
       unawaited(_driveConsole(row, locked: false, seconds: secs));
       unawaited(refresh());
+      return;
+    }
+    // The cloud server can't pair/reach a LAN console, so it refused. Run the session IN-APP instead:
+    // the app opens, counts down and locks the console itself, and keeps the record locally.
+    if (await _openLocalSession(row, request)) {
+      snack('بدأت الجلسة على ${row['name'] ?? 'الجهاز'} (محليًا)');
     }
   }
 
@@ -2598,6 +2778,11 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   }
 
   Future<void> showSession(Map<String, dynamic> row, String name) async {
+    final sess = row['session'];
+    if (sess is Map && sess['_local'] == true) {
+      await _showLocalSession(row, name);
+      return;
+    }
     final client = api;
     final id = ((row['session'] as Map?)?['id'] as num?)?.toInt();
     if (client == null || id == null) return;
@@ -2617,5 +2802,71 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
       ),
     );
     if (changed == true) unawaited(refresh());
+  }
+
+  // Controls for an in-app local session (the cloud has no record of it): extend or end, all local.
+  Future<void> _showLocalSession(Map<String, dynamic> row, String name) async {
+    final id = (row['id'] as num?)?.toInt();
+    if (id == null) return;
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Theme.of(context).cardTheme.color,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(name,
+                  textAlign: TextAlign.center,
+                  style:
+                      const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+              const SizedBox(height: 4),
+              const Text('جلسة محلية — التطبيق بيتحكم في الجهاز مباشرة',
+                  textAlign: TextAlign.center, style: TextStyle(fontSize: 12)),
+              const SizedBox(height: 16),
+              OutlinedButton.icon(
+                onPressed: () => Navigator.pop(ctx, 'extend'),
+                icon: const Icon(Icons.add),
+                label: const Text('+ ١٥ دقيقة'),
+              ),
+              const SizedBox(height: 10),
+              FilledButton.icon(
+                onPressed: () => Navigator.pop(ctx, 'close'),
+                style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xffff4d5e),
+                    padding: const EdgeInsets.symmetric(vertical: 14)),
+                icon: const Icon(Icons.stop),
+                label: const Text('إنهاء وقفل الجهاز',
+                    style: TextStyle(fontWeight: FontWeight.w800)),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (action == 'extend') {
+      final ls = _localSess[id];
+      if (ls != null && ls['openTime'] != true) {
+        ls['endsAtMs'] = (ls['endsAtMs'] as num).toInt() + 15 * 60 * 1000;
+        await _saveLocal();
+        final rem = ((ls['endsAtMs'] as num).toInt() -
+                DateTime.now().millisecondsSinceEpoch) ~/
+            1000;
+        await _driveConsole(row, locked: false, seconds: rem);
+        _overlayLocal();
+        if (mounted) setState(() {});
+        snack('اتمدّدت ١٥ دقيقة');
+      }
+    } else if (action == 'close') {
+      _endLocal(id);
+      if (mounted) setState(() {});
+      snack('اتقفلت الجلسة');
+    }
   }
 }
