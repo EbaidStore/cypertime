@@ -901,6 +901,48 @@ class _DevicesScreenState extends State<DevicesScreen> {
     }
   }
 
+  bool _reordering = false;
+
+  // Move a device up/down in the list and persist the new order (sortOrder = 1..N).
+  // Only the devices whose position actually changed are sent to the server.
+  Future<void> _move(int index, int delta) async {
+    if (_reordering) return;
+    final list = [...(devices ?? <Map<String, dynamic>>[])];
+    final ni = index + delta;
+    if (ni < 0 || ni >= list.length) return;
+    final tmp = list[index];
+    list[index] = list[ni];
+    list[ni] = tmp;
+    setState(() {
+      _reordering = true;
+      devices = list; // optimistic reorder
+    });
+    try {
+      final futures = <Future<dynamic>>[];
+      for (var i = 0; i < list.length; i++) {
+        final want = i + 1;
+        if ((list[i]['sortOrder'] as num?)?.toInt() != want) {
+          list[i]['sortOrder'] = want;
+          futures.add(widget.api.request(
+            '/api/devices/${list[i]['id']}',
+            method: 'PUT',
+            body: {'sortOrder': want},
+          ));
+        }
+      }
+      await Future.wait(futures);
+    } on Object catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e is ApiError ? e.message : 'مقدرناش نحفظ الترتيب')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _reordering = false);
+      await load();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
@@ -944,7 +986,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
                       style: TextStyle(fontSize: 12),
                     ),
                   ),
-                  for (final device in rows)
+                  for (final (i, device) in rows.indexed)
                     Card(
                       margin: const EdgeInsets.only(bottom: 8),
                       child: ListTile(
@@ -958,7 +1000,32 @@ class _DevicesScreenState extends State<DevicesScreen> {
                           '${device['type']} · ${egpLabel(device['hourlyRate'])}/ساعة'
                           ' · ${device['online'] == true ? 'متصل' : 'مش متصل'}',
                         ),
-                        trailing: PopupMenuButton<String>(
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                  minWidth: 34, minHeight: 34),
+                              tooltip: 'لفوق',
+                              onPressed: (_reordering || i == 0)
+                                  ? null
+                                  : () => _move(i, -1),
+                              icon: const Icon(Icons.keyboard_arrow_up),
+                            ),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                  minWidth: 34, minHeight: 34),
+                              tooltip: 'لتحت',
+                              onPressed: (_reordering || i == rows.length - 1)
+                                  ? null
+                                  : () => _move(i, 1),
+                              icon: const Icon(Icons.keyboard_arrow_down),
+                            ),
+                            PopupMenuButton<String>(
                           tooltip: 'خيارات',
                           onSelected: (value) {
                             if (value == 'edit') edit(device);
@@ -983,6 +1050,8 @@ class _DevicesScreenState extends State<DevicesScreen> {
                               child: Text('إلغاء الربط'),
                             ),
                             PopupMenuItem(value: 'delete', child: Text('حذف')),
+                          ],
+                        ),
                           ],
                         ),
                       ),
