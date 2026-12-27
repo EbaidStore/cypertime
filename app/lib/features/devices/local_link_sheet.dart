@@ -179,7 +179,10 @@ class _LocalLinkSheetState extends State<LocalLinkSheet> {
     try {
       final console = LocalConsole(ip: ip, type: type, fileMode: true);
       _console = console;
-      await console.ensureOverlay();
+      // Lock the device the moment it's linked: it stays locked (bill panel on screen, controller frozen)
+      // until the cashier opens time. This is the core anti-theft rule — no play without paid time.
+      _logStep('بقفل الجهاز لحد ما الكاشير يفتح وقت…');
+      await console.stop();
       await _refresh();
       _poll = Timer.periodic(const Duration(seconds: 3), (_) => _refresh());
       _logFinish();
