@@ -331,20 +331,31 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   // Build the live session object the board/card reads, with a fresh remaining time.
   Map<String, dynamic> _liveLocal(Map<String, dynamic> ls) {
     final open = ls['openTime'] == true;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final startMs = (ls['startedAtMs'] as num?)?.toInt() ?? nowMs;
+    // Elapsed counts up from the start for BOTH open-time and timed sessions, so the open-time
+    // counter on the card actually moves (it reads elapsedSeconds).
+    final elapsed = ((nowMs - startMs) / 1000).round();
     int rem = 0;
     if (!open) {
       final endMs = (ls['endsAtMs'] as num).toInt();
-      rem = ((endMs - DateTime.now().millisecondsSinceEpoch) / 1000).round();
+      rem = ((endMs - nowMs) / 1000).round();
       if (rem < 0) rem = 0;
     }
+    // Open-time bill grows with the minutes actually played; timed keeps its stored total.
+    final rate = (ls['rate'] as num?)?.toInt() ?? 0; // piastres/hour
+    final total = open
+        ? (rate * (elapsed / 3600)).round()
+        : ((ls['total'] as num?)?.toInt() ?? 0);
     return {
       'id': ls['id'],
       'state': 'running',
       'openTime': open,
       'remainingSeconds': rem,
+      'elapsedSeconds': elapsed < 0 ? 0 : elapsed,
       'plannedMinutes': ls['plannedMinutes'],
       'rate': ls['rate'],
-      'total': ls['total'] ?? 0,
+      'total': total,
       '_local': true,
     };
   }
@@ -1386,7 +1397,13 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
           const Spacer(),
           if (!kIsWeb)
             action('ربط محلي', Icons.wifi_tethering,
-                () => showLocalLinkSheet(context)),
+                () => showLocalLinkSheet(context,
+                    api: api,
+                    devices: devices,
+                    onBound: () {
+                      unawaited(reportLocalStatus());
+                      unawaited(refresh());
+                    })),
           action('المخزن', Icons.inventory_2_outlined, openStock),
           if (hasPermission('revenue'))
             action('الإيراد', Icons.insights_outlined, openRevenue),
@@ -1826,7 +1843,13 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
             Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: OutlinedButton.icon(
-                onPressed: () => showLocalLinkSheet(context),
+                onPressed: () => showLocalLinkSheet(context,
+                    api: api,
+                    devices: devices,
+                    onBound: () {
+                      unawaited(reportLocalStatus());
+                      unawaited(refresh());
+                    }),
                 icon: const Icon(Icons.wifi_tethering),
                 label: const Text('ربط جهاز محليًا (ارفع البايلود من الفون)'),
                 style: OutlinedButton.styleFrom(

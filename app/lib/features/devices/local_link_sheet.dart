@@ -5,7 +5,13 @@ import '../../core/lan_link.dart';
 /// Local linking + server-less control, the way the competitor works: pick the console type, let the app
 /// find it on the Wi-Fi (or type the IP), install the plugin, then drive sessions directly over the LAN —
 /// no PC, no internet, no reboot. Same code runs on the phone and on Windows.
-Future<void> showLocalLinkSheet(BuildContext context, {String? ip}) {
+Future<void> showLocalLinkSheet(
+  BuildContext context, {
+  String? ip,
+  dynamic api,
+  List<Map<String, dynamic>>? devices,
+  VoidCallback? onBound,
+}) {
   return showModalBottomSheet(
     context: context,
     isScrollControlled: true,
@@ -14,7 +20,12 @@ Future<void> showLocalLinkSheet(BuildContext context, {String? ip}) {
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
     ),
-    builder: (_) => LocalLinkSheet(initialIp: ip),
+    builder: (_) => LocalLinkSheet(
+      initialIp: ip,
+      api: api,
+      devices: devices,
+      onBound: onBound,
+    ),
   );
 }
 
@@ -28,7 +39,16 @@ class _LogStep {
 
 class LocalLinkSheet extends StatefulWidget {
   final String? initialIp;
-  const LocalLinkSheet({super.key, this.initialIp});
+  final dynamic api; // shop server client (null on web / when no server)
+  final List<Map<String, dynamic>>? devices; // fleet, to bind the linked IP to a device
+  final VoidCallback? onBound; // called after the IP is saved on a device
+  const LocalLinkSheet({
+    super.key,
+    this.initialIp,
+    this.api,
+    this.devices,
+    this.onBound,
+  });
   @override
   State<LocalLinkSheet> createState() => _LocalLinkSheetState();
 }
@@ -51,6 +71,9 @@ class _LocalLinkSheetState extends State<LocalLinkSheet> {
   final List<_LogStep> _log = [];
 
   LocalConsole? _console; // present once linked + controllable
+  int? _boundDeviceId; // the device this linked IP was saved to (shows "connected" on the board)
+  bool _bindBusy = false;
+  String? _bindMsg;
   Map<String, dynamic>? _status;
   Timer? _poll;
 
@@ -227,6 +250,103 @@ class _LocalLinkSheetState extends State<LocalLinkSheet> {
 
   int get _mins => int.tryParse(_minutes.text.trim()) ?? 0;
 
+  // After a successful link, save this IP onto one of the shop's devices so the dashboard's
+  // status loop (reportLocalStatus) probes it and shows it "connected", and so sessions drive it.
+  // Without this step a LAN-linked console has no IP on its record and stays "not connected".
+  List<Map<String, dynamic>> get _bindableDevices => (widget.devices ?? [])
+      .where((d) =>
+          d['isVirtual'] != true &&
+          (d['type'] == 'ps4' || d['type'] == 'ps5'))
+      .toList();
+
+  Future<void> _bindTo(Map<String, dynamic> device) async {
+    if (widget.api == null || _bindBusy) return;
+    setState(() {
+      _bindBusy = true;
+      _bindMsg = null;
+    });
+    try {
+      await widget.api.request(
+        '/api/devices/${device['id']}',
+        body: {'ip': _ip.text.trim(), 'type': _type},
+        method: 'PUT',
+      );
+      if (!mounted) return;
+      setState(() {
+        _boundDeviceId = (device['id'] as num?)?.toInt();
+        _bindMsg = 'اتربط بـ${device['name'] ?? 'الجهاز'} ✓';
+      });
+      widget.onBound?.call();
+    } catch (e) {
+      if (mounted) setState(() => _bindMsg = 'مقدرناش نحفظ على الجهاز: $e');
+    } finally {
+      if (mounted) setState(() => _bindBusy = false);
+    }
+  }
+
+  List<Widget> _assignDeviceView(ColorScheme colors) {
+    if (widget.api == null || _bindableDevices.isEmpty) return const [];
+    final bound = _boundDeviceId != null;
+    return [
+      const SizedBox(height: 18),
+      const Divider(height: 1),
+      const SizedBox(height: 14),
+      Text(
+        bound ? 'الجهاز اترط بالقايمة' : 'اربط الـIP ده بجهاز في القايمة',
+        style: TextStyle(
+            fontWeight: FontWeight.bold, color: colors.onSurface, fontSize: 13),
+      ),
+      const SizedBox(height: 6),
+      Text(
+        'عشان الجهاز يظهر "متصل" في الشاشة ويشتغل عليه الوقت، اختاره من القايمة واحفظ.',
+        style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
+      ),
+      const SizedBox(height: 10),
+      DropdownButtonFormField<int>(
+        initialValue: _boundDeviceId,
+        isExpanded: true,
+        decoration: const InputDecoration(
+          labelText: 'الجهاز',
+          border: OutlineInputBorder(),
+          isDense: true,
+        ),
+        items: [
+          for (final d in _bindableDevices)
+            DropdownMenuItem(
+              value: (d['id'] as num?)?.toInt(),
+              child: Text(
+                '${d['name'] ?? 'جهاز'}${(d['ip']?.toString().isNotEmpty ?? false) ? '  (${d['ip']})' : ''}',
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+        ],
+        onChanged: _bindBusy
+            ? null
+            : (id) {
+                final d = _bindableDevices.firstWhere(
+                  (e) => (e['id'] as num?)?.toInt() == id,
+                  orElse: () => const {},
+                );
+                if (d.isNotEmpty) _bindTo(Map<String, dynamic>.from(d));
+              },
+      ),
+      if (_bindBusy) ...[
+        const SizedBox(height: 10),
+        const Center(
+            child: SizedBox(
+                height: 18, width: 18, child: CircularProgressIndicator(strokeWidth: 2))),
+      ],
+      if (_bindMsg != null) ...[
+        const SizedBox(height: 8),
+        Text(_bindMsg!,
+            style: TextStyle(
+                fontSize: 12,
+                color: bound ? Colors.green : colors.error,
+                fontWeight: FontWeight.w600)),
+      ],
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
@@ -246,9 +366,10 @@ class _LocalLinkSheetState extends State<LocalLinkSheet> {
             children: [
               _header(colors),
               const SizedBox(height: 14),
-              if (_console != null)
-                ..._controlPanel(colors)
-              else if (_linking)
+              if (_console != null) ...[
+                ..._controlPanel(colors),
+                ..._assignDeviceView(colors),
+              ] else if (_linking)
                 ..._linkingView(colors)
               else
                 ..._discoverView(colors),

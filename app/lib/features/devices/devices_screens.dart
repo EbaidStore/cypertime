@@ -234,6 +234,7 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
   late final TextEditingController doubleRate;
   late final TextEditingController multiRate;
   late final TextEditingController ip;
+  late final TextEditingController sortOrder;
   late String type;
   String? linkStatus;
   int? createdId; // set when a new device was created by search + auto link
@@ -257,6 +258,8 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
       text: device?['multiRate'] == null ? '' : egpNumber(device?['multiRate']),
     );
     ip = TextEditingController(text: device?['ip']?.toString() ?? '');
+    sortOrder = TextEditingController(
+        text: device?['sortOrder'] == null ? '' : '${device!['sortOrder']}');
     type = device?['type']?.toString() ?? 'ps4';
     if (widget.autoScan)
       WidgetsBinding.instance.addPostFrameCallback((_) => scan());
@@ -270,6 +273,7 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
     doubleRate.dispose();
     multiRate.dispose();
     ip.dispose();
+    sortOrder.dispose();
     super.dispose();
   }
 
@@ -307,6 +311,7 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
             'defaultMinutes': minutesValue,
             'doubleRate': optionalRate(doubleRate),
             'multiRate': optionalRate(multiRate),
+            'sortOrder': int.tryParse(asciiDigits(sortOrder.text).trim()),
           },
           method: 'PUT',
         );
@@ -677,6 +682,18 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
                   ),
                 ],
               ),
+              if (editing) ...[
+                const SizedBox(height: 12),
+                TextField(
+                  controller: sortOrder,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'ترتيب الجهاز (رقم العرض)',
+                    hintText: '1، 2، 3…',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
               if (type == 'ps4' || type == 'ps5') ...[
                 const SizedBox(height: 12),
                 Row(
