@@ -234,8 +234,29 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     if (targets.isEmpty) return;
     final reports = <Map<String, dynamic>>[];
     await Future.wait(targets.map((d) async {
-      final alive = await _probeConsole(d['ip'].toString());
+      final type = '${d['type']}';
+      final ip = d['ip'].toString();
+      final alive = await _probeConsole(ip, type);
       reports.add({'id': d['id'], 'online': alive});
+      if (!alive) return;
+      // Drive the console DIRECTLY over the LAN (no server in the control path): lock it unless a paid
+      // session is running with time left. Re-asserted every cycle, so a console that rebooted re-locks
+      // itself and "no play without paid time" holds even though the server can't reach the console.
+      final session = d['session'] as Map?;
+      final rem = (session?['remainingSeconds'] as num?)?.toInt() ?? 0;
+      final state = '${session?['state'] ?? ''}';
+      final running = session != null && state != 'ended' && rem > 0;
+      final console = LocalConsole(
+          ip: ip,
+          type: type,
+          fileMode: true,
+          deviceName: '${d['name'] ?? ''}');
+      try {
+        await console.agentApply(locked: !running, seconds: running ? rem : 0);
+      } catch (_) {
+      } finally {
+        console.dispose();
+      }
     }));
     // Only report when we actually reached at least one console (i.e. this device is on the shop
     // LAN); otherwise an off-site phone would wrongly mark every console offline.
@@ -245,19 +266,18 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
-  Future<bool> _probeConsole(String ip) async {
-    final http = HttpClient()..connectionTimeout = const Duration(seconds: 2);
+  // A GoldHEN console has no HTTP agent — it is reachable iff its FTP answers (2121 for PS4, 1337 for PS5).
+  Future<bool> _probeConsole(String ip, String type) async {
+    final port = type == 'ps5' ? 1337 : 2121;
+    Socket? s;
     try {
-      final req = await http
-          .getUrl(Uri.parse('http://$ip:34288/api/status'))
-          .timeout(const Duration(seconds: 3));
-      final res = await req.close().timeout(const Duration(seconds: 3));
-      await res.drain<void>();
-      return res.statusCode == 200;
+      s = await Socket.connect(ip, port,
+          timeout: const Duration(seconds: 2));
+      return true;
     } catch (_) {
       return false;
     } finally {
-      http.close(force: true);
+      s?.destroy();
     }
   }
 
@@ -2548,7 +2568,33 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     );
     if (request == null || !mounted) return;
     final res = await call('/api/devices/${row['id']}/session', request);
-    if (res != null) snack('بدأت الجلسة على ${row['name'] ?? 'الجهاز'}');
+    if (res != null) {
+      snack('بدأت الجلسة على ${row['name'] ?? 'الجهاز'}');
+      // Unlock the console immediately over the LAN (don't wait for the next agent cycle).
+      final secs = (res['remainingSeconds'] as num?)?.toInt() ??
+          (((request['minutes'] as num?)?.toInt() ?? 60) * 60);
+      unawaited(_driveConsole(row, locked: false, seconds: secs));
+      unawaited(refresh());
+    }
+  }
+
+  // Direct, immediate console control over the LAN — used on start/stop so the lock/unlock lands at once
+  // instead of waiting for the periodic agent cycle. No server in the path.
+  Future<void> _driveConsole(Map<String, dynamic> row,
+      {required bool locked, int seconds = 0}) async {
+    if (kIsWeb) return;
+    final type = '${row['type']}';
+    if (type != 'ps4' && type != 'ps5') return;
+    final ip = row['ip']?.toString() ?? '';
+    if (ip.isEmpty) return;
+    final console = LocalConsole(
+        ip: ip, type: type, fileMode: true, deviceName: '${row['name'] ?? ''}');
+    try {
+      await console.agentApply(locked: locked, seconds: seconds);
+    } catch (_) {
+    } finally {
+      console.dispose();
+    }
   }
 
   Future<void> showSession(Map<String, dynamic> row, String name) async {

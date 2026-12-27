@@ -602,6 +602,31 @@ class LocalConsole {
   /// Put the default "no time" panel on the console right after linking, so the first locked game shows it.
   Future<void> ensureOverlay() => fileMode ? _pushOverlay() : Future.value();
 
+  /// Local-agent enforcement: push, directly over FTP, the lock state the shop's session records dictate —
+  /// no local timer. locked => controller frozen + bill/"no time" panel; unlocked => play with `seconds`
+  /// left. This is how each console is driven locally with NO server in the control path: the app runs on
+  /// the shop LAN and can reach the PS4, while the cloud can't. Called every refresh cycle and on
+  /// start/stop so a console locks by default and unlocks only while a paid session is running.
+  Future<void> agentApply({required bool locked, int seconds = 0}) async {
+    _paused = false;
+    _end = locked ? null : DateTime.now().add(Duration(seconds: seconds));
+    final ch = _Ftp(ip, LanLink.ftpPort(type));
+    try {
+      await ch.connect(const Duration(seconds: 6));
+      await ch.mkd('/data/cybertime');
+      _seq = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      await ch.store(_cmdFile,
+          utf8.encode('$_seq ${locked ? 1 : 0} 0 $seconds 0\n'));
+    } finally {
+      ch.close();
+    }
+    if (locked) {
+      try {
+        await _pushOverlay();
+      } catch (_) {}
+    }
+  }
+
   int _remainingSec() {
     if (_paused) return _pausedRemaining;
     if (_end == null) return 0;
