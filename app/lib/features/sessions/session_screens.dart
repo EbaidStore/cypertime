@@ -264,12 +264,17 @@ class SessionSheet extends StatefulWidget {
     required this.sessionId,
     required this.deviceName,
     required this.isOwner,
+    this.sync,
     super.key,
   });
   final ShopApi api;
   final int sessionId;
   final String deviceName;
   final bool isOwner;
+  // Optional offline queue: when present, mutating session actions (extend/pause/resume/
+  // transfer/close/items) are routed through it so they survive the server being unreachable
+  // and replay idempotently. When null the sheet behaves exactly as before (direct calls).
+  final SyncController? sync;
   @override
   State<SessionSheet> createState() => _SessionSheetState();
 }
@@ -337,13 +342,26 @@ class _SessionSheetState extends State<SessionSheet> {
       error = null;
     });
     try {
-      final res = await widget.api.request(
-        path,
-        body: body ?? <String, dynamic>{},
-        method: method,
-      );
+      final controller = widget.sync;
+      final res = controller != null
+          ? await controller.mutate(widget.api, path,
+              body: body ?? <String, dynamic>{}, method: method, label: path)
+          : await widget.api.request(
+              path,
+              body: body ?? <String, dynamic>{},
+              method: method,
+            );
       if (!mounted) return;
-      if (res is Map<String, dynamic>) {
+      if (res is Map && res['queued'] == true) {
+        // Offline: the op is persisted and will replay. Mark the sheet changed so the
+        // board refreshes on close, and tell the cashier it's saved locally.
+        setState(() => changed = true);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('اتسجّلت محليًا، هتتزامن لما الاتصال بالسيرفر يرجع'),
+          ),
+        );
+      } else if (res is Map<String, dynamic>) {
         setState(() {
           adopt(res);
           changed = true;
@@ -857,24 +875,28 @@ class _SessionSheetState extends State<SessionSheet> {
                 const SizedBox(height: 10),
                 Row(
                   children: [
-                    Expanded(
-                      child: SizedBox(
-                        height: 46,
-                        child: OutlinedButton.icon(
-                          onPressed: busy || (!running && !paused)
-                              ? null
-                              : () => act(
-                                  '/api/sessions/${widget.sessionId}/${paused ? 'resume' : 'pause'}',
-                                ),
-                          icon: Icon(
-                            paused ? Icons.play_arrow : Icons.pause,
-                            size: 20,
+                    // Pause/resume is owner-only (the server denies it for staff),
+                    // so only the owner sees the control.
+                    if (widget.isOwner) ...[
+                      Expanded(
+                        child: SizedBox(
+                          height: 46,
+                          child: OutlinedButton.icon(
+                            onPressed: busy || (!running && !paused)
+                                ? null
+                                : () => act(
+                                    '/api/sessions/${widget.sessionId}/${paused ? 'resume' : 'pause'}',
+                                  ),
+                            icon: Icon(
+                              paused ? Icons.play_arrow : Icons.pause,
+                              size: 20,
+                            ),
+                            label: Text(paused ? 'استكمال' : 'إيقاف مؤقت'),
                           ),
-                          label: Text(paused ? 'استكمال' : 'إيقاف مؤقت'),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 10),
+                      const SizedBox(width: 10),
+                    ],
                     Expanded(
                       child: SizedBox(
                         height: 46,

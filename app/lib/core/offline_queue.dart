@@ -1,0 +1,142 @@
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import 'api.dart';
+
+/// A mutating operation (start/close/extend/cafe/stock/…) captured while the shop
+/// was offline, so it is never lost and can be replayed when the network returns.
+/// Every op carries a stable [requestId]; the server deduplicates replays by it, so
+/// re-sending the same op never applies a second financial or physical effect.
+class QueuedOp {
+  QueuedOp({
+    required this.requestId,
+    required this.path,
+    required this.method,
+    required this.ts,
+    this.body,
+    this.label,
+  });
+
+  final String requestId;
+  final String path;
+  final String method;
+  final int ts;
+  final Map<String, dynamic>? body;
+  final String? label; // human-readable, for a "pending sync" list in the UI
+
+  Map<String, dynamic> toJson() => {
+        'requestId': requestId,
+        'path': path,
+        'method': method,
+        'ts': ts,
+        if (body != null) 'body': body,
+        if (label != null) 'label': label,
+      };
+
+  factory QueuedOp.fromJson(Map<String, dynamic> j) => QueuedOp(
+        requestId: j['requestId'] as String,
+        path: j['path'] as String,
+        method: (j['method'] as String?) ?? 'POST',
+        ts: (j['ts'] as num?)?.toInt() ?? 0,
+        body: (j['body'] as Map?)?.cast<String, dynamic>(),
+        label: j['label'] as String?,
+      );
+}
+
+/// Persistent, ordered, replay-safe offline queue backed by flutter_secure_storage.
+class OfflineQueue {
+  OfflineQueue({FlutterSecureStorage? storage, Random? random})
+      : _s = storage ?? const FlutterSecureStorage(),
+        _rnd = random ?? Random.secure();
+
+  static const queueKey = 'cybertime-offline-queue-v1';
+  static const deadKey = 'cybertime-offline-dead-v1';
+
+  final FlutterSecureStorage _s;
+  final Random _rnd;
+
+  // RFC-4122 v4 GUID, formatted so the .NET server's Guid.TryParse accepts it.
+  String newRequestId() {
+    final b = List<int>.generate(16, (_) => _rnd.nextInt(256));
+    b[6] = (b[6] & 0x0f) | 0x40; // version 4
+    b[8] = (b[8] & 0x3f) | 0x80; // variant
+    String h(int i) => b[i].toRadixString(16).padLeft(2, '0');
+    final s = List.generate(16, h).join();
+    return '${s.substring(0, 8)}-${s.substring(8, 12)}-${s.substring(12, 16)}-${s.substring(16, 20)}-${s.substring(20)}';
+  }
+
+  Future<List<QueuedOp>> _read(String key) async {
+    final raw = await _s.read(key: key);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final list = (jsonDecode(raw) as List).cast<Map<String, dynamic>>();
+      return list.map(QueuedOp.fromJson).toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> _write(String key, List<QueuedOp> ops) =>
+      _s.write(key: key, value: jsonEncode(ops.map((o) => o.toJson()).toList()));
+
+  Future<List<QueuedOp>> load() => _read(queueKey);
+  Future<List<QueuedOp>> deadLetters() => _read(deadKey);
+  Future<int> pending() async => (await load()).length;
+
+  /// Capture a mutating op for later replay. Returns the op (with its requestId),
+  /// so the caller can apply an optimistic local change under the same id.
+  Future<QueuedOp> enqueue(
+    String path, {
+    Map<String, dynamic>? body,
+    String method = 'POST',
+    String? label,
+  }) async {
+    final op = QueuedOp(
+      requestId: newRequestId(),
+      path: path,
+      method: method,
+      ts: DateTime.now().millisecondsSinceEpoch,
+      body: body,
+      label: label,
+    );
+    final ops = await load()..add(op);
+    await _write(queueKey, ops);
+    return op;
+  }
+
+  Future<void> clear() async {
+    await _s.delete(key: queueKey);
+    await _s.delete(key: deadKey);
+  }
+
+  /// Replay queued ops in order against the live API. Stops on the first network
+  /// error (still offline) and keeps the rest queued. A definitive server rejection
+  /// (non-network error) moves that op to the dead-letter list so one bad op never
+  /// blocks the whole queue, and the UI can surface it. Returns how many were sent.
+  Future<int> flush(ShopApi api) async {
+    var ops = await load();
+    final dead = await deadLetters();
+    var sent = 0;
+    while (ops.isNotEmpty) {
+      final op = ops.first;
+      try {
+        final b = <String, dynamic>{...?op.body, 'requestId': op.requestId};
+        await api.request(op.path, body: b, method: op.method);
+        ops = ops.sublist(1);
+        await _write(queueKey, ops);
+        sent++;
+      } on ApiError catch (e) {
+        if (e.status == 0) break; // network still down: keep the queue intact
+        // Server rejected it for a real reason (conflict/validation): dead-letter it.
+        dead.add(op);
+        ops = ops.sublist(1);
+        await _write(deadKey, dead);
+        await _write(queueKey, ops);
+        sent++;
+      }
+    }
+    return sent;
+  }
+}

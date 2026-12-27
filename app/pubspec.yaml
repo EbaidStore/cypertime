@@ -74,6 +74,7 @@ flutter:
     - assets/payload/playtime_guard.elf
     - assets/payload/playtime_guard_ps5.elf
     - assets/payload/cybertime_input.prx
+    - assets/payload/cybertime_guard.prx
   fonts:
     - family: Almarai
       fonts:

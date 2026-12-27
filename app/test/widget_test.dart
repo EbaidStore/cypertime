@@ -46,7 +46,7 @@ void main() {
       find.text('عرض نسخة محفوظة، مش حالة الأجهزة دلوقتي'),
       findsOneWidget,
     );
-    expect(find.text('آخر حالة: شغال'), findsOneWidget);
+    expect(find.text('آخر حالة: قرب يخلص'), findsOneWidget);
     expect(
       find.descendant(
         of: find.byType(CountdownTiles),
@@ -72,11 +72,12 @@ void main() {
     FlutterSecureStorage.setMockInitialValues({'cybertime-server': 'https://fixture.invalid'});
     await tester.pumpWidget(const CyberCafeApp());
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('صاحب محل جديد'));
     await tester.tap(find.text('صاحب محل جديد'));
     await tester.pumpAndSettle();
     expect(find.text('اسم المحل'), findsOneWidget);
     expect(find.text('كود انضمام الاستاف'), findsNothing);
-    await tester.drag(find.byType(ListView), const Offset(0, -300));
+    await tester.ensureVisible(find.text('رجوع لتسجيل الدخول'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('رجوع لتسجيل الدخول'));
     await tester.pumpAndSettle();
@@ -138,10 +139,13 @@ void main() {
       });
     }
 
-    await save('light');
+    // The app defaults to dark; verify the toggle flips the brightness either way.
+    final before = Theme.of(tester.element(heading)).brightness;
+    await save(before == Brightness.dark ? 'dark' : 'light');
     await tester.tap(find.byTooltip('تبديل المظهر'));
     await tester.pumpAndSettle();
-    expect(Theme.of(tester.element(heading)).brightness, Brightness.dark);
-    await save('dark');
+    final after = Theme.of(tester.element(heading)).brightness;
+    expect(after, isNot(before));
+    await save(after == Brightness.dark ? 'dark' : 'light');
   });
 }

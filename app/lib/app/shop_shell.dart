@@ -27,6 +27,10 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   Map<String, dynamic>? summary;
   final storage = const FlutterSecureStorage();
   late final syncCache = SyncCache(storage);
+  // Offline-first: one controller holds the persistent op-queue + online/pending/failed state,
+  // shared by every screen so mutations survive the local server being unreachable and replay
+  // in order (idempotent) when it returns. The status banner listens to its notifiers.
+  late final sync = SyncController();
   ShopApi? api;
   Map<String, dynamic>? profile;
   List<Map<String, dynamic>> devices = [];
@@ -55,6 +59,8 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(syncCache.load());
+    // Surface how many offline ops are waiting/failed as soon as the app opens.
+    unawaited(sync.refreshCounts());
     unawaited(restore().then((_) {
       if (api != null) return null;
       // Under `flutter test` the LAN discovery scan never completes and its spinner would stop
@@ -67,7 +73,14 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     if (!_inTest) {
       timer = Timer.periodic(const Duration(seconds: 1), (_) {
         if (!mounted || !foreground || api == null) return;
-        setState(() {});
+        // Only repaint the live clock when a session is actually counting down.
+        // When every device is idle/paused/open-time there is nothing to tick, so we
+        // skip the per-second full board rebuild and save CPU/battery while the shop is quiet.
+        final counting = devices.any((d) {
+          final s = d['session'];
+          return s is Map && s['state'] == 'running' && s['openTime'] != true;
+        });
+        if (counting) setState(() {});
         if (ticks % 10 == 0) unawaited(refresh());
         if (ticks % 15 == 0) unawaited(reportLocalStatus());
         ticks++;
@@ -99,6 +112,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     timer?.cancel();
     _sirenStop?.cancel();
     _siren?.dispose();
+    sync.dispose();
     server.dispose();
     username.dispose();
     password.dispose();
@@ -473,6 +487,9 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         error = null;
       });
       handleAlarms();
+      // A successful refresh proves the server is reachable → drain any queued offline ops
+      // (in order, idempotent). markOnline flips the banner and replays the queue.
+      unawaited(sync.markOnline(client));
       // Keep the offline mirror (devices, café menu, settings, customers) warm for when the net drops.
       unawaited(syncCache.pull(client));
       // Cache only fields this preview displays; never store payload tokens or billing records.
@@ -637,14 +654,27 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
             )
           : null,
       body: SafeArea(
-        child: deskConsole
-            ? desktopConsole(colors)
-            : Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 540),
-                  child: connected ? board(colors) : loginForm(colors),
-                ),
+        child: Column(
+          children: [
+            // Live connection + sync status: shows "شغّال أوفلاين", pending and failed
+            // counts, and a "مزامنة الآن" retry. Hidden entirely while online with nothing queued.
+            if (connected && api != null)
+              SyncStatusBanner(
+                controller: sync,
+                onRetry: () => sync.sync(api!),
               ),
+            Expanded(
+              child: deskConsole
+                  ? desktopConsole(colors)
+                  : Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 540),
+                        child: connected ? board(colors) : loginForm(colors),
+                      ),
+                    ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -673,14 +703,20 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         : entry == 'staff'
         ? 'انضم للمحل'
         : 'دخول';
-    return Center(
-      child: SingleChildScrollView(
+    // Scroll only when the content is actually taller than the screen (small phones, or when the
+    // keyboard is open). On a normal screen the card is centered and the page does NOT scroll — no
+    // stray scrollbar / overscroll on the login page.
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 420),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
+          constraints: BoxConstraints(minHeight: constraints.maxHeight - 48),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
               Container(
                 width: 78,
                 height: 78,
@@ -860,7 +896,9 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                   ),
                 ),
               ),
-            ],
+                ],
+              ),
+            ),
           ),
         ),
       ),
@@ -896,17 +934,30 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                     ? 'متصل بسيرفر المحل'
                     : 'مالقيناش سيرفر المحل على الواي فاي',
                 style: const TextStyle(fontSize: 13),
+                overflow: TextOverflow.ellipsis,
               ),
             ),
-            if (!searching && !found)
-              TextButton(onPressed: locate, child: const Text('دوّر تاني')),
-            if (!kIsWeb)
-              TextButton(
-                onPressed: () => setState(() => advanced = !advanced),
-                child: Text(advanced ? 'إخفاء' : 'إعداد متقدم'),
-              ),
           ],
         ),
+        // Actions sit on their own wrapping line so the status row can never
+        // overflow on narrow phones (icon + text only above).
+        if ((!searching && !found) || !kIsWeb)
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: Wrap(
+              spacing: 4,
+              children: [
+                if (!searching && !found)
+                  TextButton(
+                      onPressed: locate, child: const Text('دوّر تاني')),
+                if (!kIsWeb)
+                  TextButton(
+                    onPressed: () => setState(() => advanced = !advanced),
+                    child: Text(advanced ? 'إخفاء' : 'إعداد متقدم'),
+                  ),
+              ],
+            ),
+          ),
         if (advanced) ...[
           const SizedBox(height: 6),
           TextField(
@@ -2403,12 +2454,85 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final client = api;
     if (client == null) return null;
     try {
-      final res = await client.request(path, body: body, method: method);
+      // Route through the offline queue: if the local server is unreachable the op is
+      // persisted (not lost) and replayed in order when it returns; the server dedupes by
+      // requestId so a replay can never double-charge or double-start.
+      final res =
+          await sync.mutate(client, path, body: body, method: method, label: path);
+      if (res is Map && res['queued'] == true) {
+        _applyOptimistic(path, body); // reflect the change on the board immediately
+        if (mounted) setState(() {});
+        snack('اتسجّلت محليًا، هتتزامن لما الاتصال بالسيرفر يرجع');
+        return <String, dynamic>{'queued': true};
+      }
       unawaited(refresh());
       return res is Map<String, dynamic> ? res : <String, dynamic>{'ok': true};
-    } on Object catch (e) {
-      snack(e is ApiError ? e.message : 'مقدرناش ننفذ الطلب');
+    } on ApiError catch (e) {
+      snack(e.message);
       return null;
+    } on Object {
+      snack('مقدرناش ننفذ الطلب');
+      return null;
+    }
+  }
+
+  /// Immediate local reflection for a queued (offline) shell operation, so the cashier sees
+  /// the board change without waiting for the server. Best-effort and conservative: it patches
+  /// the in-memory device/session only for the operations whose outcome is unambiguous offline.
+  /// On the next successful refresh the real server state replaces this.
+  void _applyOptimistic(String path, Map<String, dynamic>? body) {
+    Map<String, dynamic>? deviceById(int id) {
+      for (final d in devices) {
+        if ((d['id'] as num?)?.toInt() == id) return d;
+      }
+      return null;
+    }
+
+    final m = RegExp(r'^/api/devices/(\d+)/session$').firstMatch(path);
+    if (m != null) {
+      final dev = deviceById(int.parse(m.group(1)!));
+      if (dev != null) {
+        final mins = (body?['minutes'] as num?)?.toInt();
+        dev['session'] = {
+          'id': -DateTime.now().millisecondsSinceEpoch, // temp negative id until synced
+          'state': 'running',
+          'openTime': mins == null,
+          'remainingSeconds': (mins ?? 0) * 60,
+          'pendingSync': true,
+        };
+      }
+      return;
+    }
+    final s = RegExp(r'^/api/sessions/(-?\d+)/(extend|pause|resume|close)$')
+        .firstMatch(path);
+    if (s != null) {
+      final sid = int.parse(s.group(1)!);
+      final op = s.group(2)!;
+      for (final d in devices) {
+        final sess = d['session'];
+        if (sess is Map && (sess['id'] as num?)?.toInt() == sid) {
+          switch (op) {
+            case 'close':
+              d['session'] = null;
+              break;
+            case 'pause':
+              sess['state'] = 'paused';
+              sess['pendingSync'] = true;
+              break;
+            case 'resume':
+              sess['state'] = 'running';
+              sess['pendingSync'] = true;
+              break;
+            case 'extend':
+              final add = (body?['minutes'] as num?)?.toInt() ?? 0;
+              sess['remainingSeconds'] =
+                  ((sess['remainingSeconds'] as num?)?.toInt() ?? 0) + add * 60;
+              sess['pendingSync'] = true;
+              break;
+          }
+          break;
+        }
+      }
     }
   }
 
@@ -2443,6 +2567,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         sessionId: id,
         deviceName: name,
         isOwner: isOwner,
+        sync: sync,
       ),
     );
     if (changed == true) unawaited(refresh());

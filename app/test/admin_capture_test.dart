@@ -88,10 +88,10 @@ void main() {
 
       await tapText('تفاصيل الجلسة');
       await save('11-session-actions');
-      await tapText('تمديد');
+      await tapText('تمديد مخصص');
       await save('11b-extend-session');
       await tester.binding.handlePopRoute(); await tester.pumpAndSettle();
-      await tapText('أضف');
+      await tapText('أضف مشروب');
       await save('11c-add-session-drink');
       await tester.binding.handlePopRoute(); await tester.pumpAndSettle();
 
@@ -131,7 +131,7 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      await tapText('الإعدادات');
+      await tapText('المزيد');
       await save('13-settings-hub');
       await tapText('إدارة الأجهزة');
       await save('14-devices-manage');
@@ -161,7 +161,7 @@ void main() {
       await tester.pumpAndSettle();
 
       await tapText('تفاصيل الجلسة');
-      await tapText('إغلاق وفاتورة');
+      await tap(find.textContaining('إغلاق وتحصيل'));
       await save('19a-checkout-method');
       await tapText('نقدي');
       await save('19-invoice');

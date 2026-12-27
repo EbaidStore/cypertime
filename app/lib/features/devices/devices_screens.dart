@@ -554,6 +554,7 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
         body: {'ip': address, 'port': 34288},
         method: 'PUT',
       );
+      var rebootHint = false;
       if (!kIsWeb && (type == 'ps4' || type == 'ps5')) {
         // Upload + launch the payload from THIS device over the LAN. The cloud server can't reach
         // the shop's consoles, so linking happens client-side; the device itself (name, price, IP)
@@ -563,6 +564,7 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
         });
         final res = await link.linkDevice(ip: address, type: type);
         if (!res.ok) throw ApiError(0, res.error ?? 'الربط ما كملش');
+        rebootHint = res.needsReboot;
       } else {
         await widget.api.request(
           '/api/devices/$id/link/auto',
@@ -573,7 +575,9 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
       if (mounted) {
         setState(() {
           busy = false;
-          linkStatus = 'اتربط ✓ الجهاز هيظهر متصل خلال ثواني.';
+          linkStatus = rebootHint
+              ? 'اتثبّت ✓ اعمل ريستارت للبلايستيشن مرة واحدة وهيتصل تلقائي مع كل تشغيل.'
+              : 'اتربط ✓ الجهاز هيظهر متصل خلال ثواني.';
         });
       }
     } on Object catch (e) {

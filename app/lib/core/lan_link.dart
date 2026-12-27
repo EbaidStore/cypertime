@@ -11,37 +11,27 @@ import 'package:flutter/services.dart' show rootBundle;
 /// loader port. No PC and no internet needed — only that the phone and the console are on the
 /// same Wi-Fi. This is the "phone uploads the payload itself" piece.
 class LanLink {
-  // Bundled payload binaries (shipped inside the app).
-  static const _elfPs4 = 'assets/payload/playtime_guard.elf';
-  static const _elfPs5 = 'assets/payload/playtime_guard_ps5.elf';
+  // The plugin shipped inside the app; this is the whole payload (no ELF needed on a GoldHEN console).
   static const _prx = 'assets/payload/cybertime_input.prx';
-  // Persistent guard daemon as a GoldHEN plugin. Loaded into the shell process so the control server
-  // comes up on every boot WITHOUT elfldr (the ELF above only runs where an ELF loader is present, e.g.
-  // elfldr on 9021; on a GoldHEN-only console it never ran, which is why the device stayed disconnected).
-  static const _guardPrx = 'assets/payload/cybertime_guard.prx';
 
   // Fixed remote paths on the console (same as the server uses).
   static const pluginRemote = '/data/GoldHEN/plugins/cybertime_input.prx';
   static const guardPluginRemote = '/data/GoldHEN/plugins/cybertime_guard.prx';
   static const pluginsIni = '/data/GoldHEN/plugins.ini';
   static const configIni = '/data/GoldHEN/config.ini';
-  static const elfRemote = '/data/playtime-guard/playtime_guard.elf';
-  // GoldHEN loads plugins listed under this process section into the always-running shell, so the guard
-  // daemon is resident from boot. If a firmware/GoldHEN build does not load it here, try 'SceShellUI'.
+  // GoldHEN loads plugins listed under this process section into the always-running shell. Kept for the
+  // plugins.ini cleaner below, which drops any stray guard entry an older build may have left there.
   static const shellSection = 'SceShellCore';
 
   static int ftpPort(String type) => type == 'ps5' ? 1337 : 2121;
-  static List<int> loaderPorts(String type) =>
-      type == 'ps5' ? const [9021] : const [9090, 9021];
 
   final void Function(String step)? onStep;
   LanLink({this.onStep});
   void _say(String s) => onStep?.call(s);
 
-  /// Full link: install the game plugin + the persistent guard daemon plugin, fix the GoldHEN config, try
-  /// an immediate start (only does anything where an ELF loader is present), then VERIFY by the token the
-  /// daemon writes. On a GoldHEN-only console the guard plugin comes up at the next boot, so a successful
-  /// install may mean "reboot once" rather than "connected right now".
+  /// Install the in-game plugin over GoldHEN's FTP and register it in plugins.ini, then verify the config
+  /// lists it. No ELF / elfldr / daemon / token / reboot — the plugin loads into the next game by itself and
+  /// is driven entirely through the /data/cybertime command files (the competitor's model).
   Future<LinkResult> linkDevice({
     required String ip,
     String type = 'ps4',
@@ -49,85 +39,60 @@ class LanLink {
   }) async {
     try {
       final prx = (await rootBundle.load(_prx)).buffer.asUint8List();
-      final elf = (await rootBundle.load(type == 'ps5' ? _elfPs5 : _elfPs4))
-          .buffer
-          .asUint8List();
-      if (!_validElf(elf)) {
-        return LinkResult(false, 'ملف البايلود غير صالح');
-      }
-      // The persistent guard plugin is optional until it is built and bundled in assets/payload.
-      Uint8List? guardPrx;
-      try {
-        final g = (await rootBundle.load(_guardPrx)).buffer.asUint8List();
-        // A real plugin is tens of KB; the bundled placeholder is a few bytes, so treat it as absent
-        // until the actual cybertime_guard.prx is built and dropped into assets/payload.
-        if (g.length >= 4096) guardPrx = g;
-      } catch (_) {
-        guardPrx = null;
+      // The plugin IS the whole solution: cybertime_input.prx reads /data/cybertime/ps4lock.cmd over FTP and
+      // locks the controller + draws the panel inside the game. No ELF, no elfldr, no daemon, no token, no
+      // reboot — exactly the way the competitor works on a GoldHEN-only console. A real build is tens of KB.
+      if (prx.length < 4096) {
+        return LinkResult(false, 'ملف البلجن ناقص في التطبيق — أعِد بناء التطبيق');
       }
 
       final ch = _Ftp(ip, ftpPort(type));
       _say('بتصل بالجهاز على الشبكة…');
       await ch.connect(timeout);
+      String? iniBack;
       try {
-        _say('برفع البلجن…');
+        _say('برفع بلجن سيبر تايم…');
+        await ch.mkd('/data');
+        await ch.mkd('/data/GoldHEN');
         await ch.mkd('/data/GoldHEN/plugins');
         await ch.store(pluginRemote, prx);
-        if (guardPrx != null) await ch.store(guardPluginRemote, guardPrx);
 
         _say('بظبط إعدادات GoldHEN…');
         final iniNow = await _tryRead(ch, pluginsIni);
-        await ch.store(pluginsIni,
-            utf8.encode(mergePluginsIni(iniNow, withGuard: guardPrx != null)));
+        await ch.store(pluginsIni, utf8.encode(mergePluginsIni(iniNow)));
         final cfgNow = await _tryRead(ch, configIni);
         if (cfgNow != null) {
           await ch.store(configIni, utf8.encode(enablePluginLoader(cfgNow)));
         }
 
-        _say('برفع البايلود…');
-        await ch.mkd('/data/playtime-guard');
-        await ch.store(elfRemote, elf);
+        _say('بجهّز مجلد التحكم…');
+        await ch.mkd('/data/cybertime');
+
+        _say('بتأكد من التثبيت…');
+        iniBack = await _tryRead(ch, pluginsIni);
       } finally {
         ch.close();
       }
 
-      // Best effort: start the ELF now. This only runs it on a console that already has an ELF loader;
-      // we do NOT trust its socket result (the old bug) — we verify by the token the daemon writes.
-      _say('بشغّل البايلود…');
-      await _launch(ip, elf, type, timeout);
-
-      _say('بتأكد من الاتصال…');
-      final token = await _pollToken(ip, type, const Duration(seconds: 8));
-      if (token != null) {
+      // Verify the config now lists our plugin under [default] — that is all the console needs. The plugin
+      // loads into the next game by itself and starts writing its heartbeat; the device shows "live" the
+      // moment a game is open. Control (open/lock time) then works purely through the command files.
+      final installed = iniBack != null &&
+          iniBack.toLowerCase().contains(pluginRemote.toLowerCase());
+      if (installed) {
         _say('تم الربط ✅');
-        return LinkResult(true, null, token: token);
+        return LinkResult(true, null);
       }
-      // Installed, but the control daemon is not live yet. With the guard plugin in place it starts by
-      // itself on the next boot (no elfldr). Without it, the ELF simply never ran on this console.
-      if (guardPrx != null) {
-        _say('اتثبّت — محتاج ريستارت مرة واحدة');
-        return LinkResult(true, null, needsReboot: true);
-      }
-      return LinkResult(false,
-          'اترفع بس التحكم ما اشتغلش (مفيش ELF loader على الجهاز). محتاج بلجن الـguard الدائم.');
+      return LinkResult(
+          false, 'البلجن اترفع بس التأكيد من plugins.ini فشل — جرّب تاني');
     } on SocketException catch (e) {
       return LinkResult(false, 'مش قادر أوصل للجهاز: ${e.message}');
     } on TimeoutException {
-      return LinkResult(false, 'الجهاز مش بيرد — اتأكد إنه شغّال و FTP مفعّل');
+      return LinkResult(false,
+          'الجهاز مش بيرد — اتأكد إنه شغّال و FTP مفعّل (بورت ${ftpPort(type)})');
     } catch (e) {
       return LinkResult(false, 'خطأ في الربط: $e');
     }
-  }
-
-  /// Poll the token the guard daemon writes to lan.json, so "linked" means the daemon actually came up.
-  Future<String?> _pollToken(String ip, String type, Duration total) async {
-    final deadline = DateTime.now().add(total);
-    while (DateTime.now().isBefore(deadline)) {
-      final t = await LocalConsole.readToken(ip, type: type);
-      if (t != null) return t;
-      await Future<void>.delayed(const Duration(milliseconds: 800));
-    }
-    return null;
   }
 
   Future<String?> _tryRead(_Ftp ch, String path) async {
@@ -138,35 +103,6 @@ class LanLink {
       return null;
     }
   }
-
-  // Send the raw ELF to the console's loader port (GoldHEN BinLoader 9090 / elfldr 9021).
-  Future<_Launch> _launch(
-      String ip, Uint8List elf, String type, Duration timeout) async {
-    String? last;
-    for (final port in loaderPorts(type)) {
-      Socket? s;
-      try {
-        s = await Socket.connect(ip, port, timeout: timeout);
-        s.setOption(SocketOption.tcpNoDelay, true);
-        s.add(elf);
-        await s.flush();
-        await s.close();
-        return _Launch(true, port, null);
-      } catch (_) {
-        last = type == 'ps5'
-            ? 'شغّل etaHEN/elfldr على الـ PS5'
-            : 'فعّل BinLoader Server في إعدادات GoldHEN';
-      } finally {
-        try {
-          s?.destroy();
-        } catch (_) {}
-      }
-    }
-    return _Launch(false, null, 'لودر البايلود مش فاتح. $last');
-  }
-
-  static bool _validElf(Uint8List b) =>
-      b.length > 4 && b[0] == 0x7f && b[1] == 0x45 && b[2] == 0x4c && b[3] == 0x46;
 
   // ---- GoldHEN config helpers (ported from the server) ----
 
@@ -276,13 +212,6 @@ class LinkResult {
   final String? token;
   LinkResult(this.ok, this.error,
       {this.loaderPort, this.needsReboot = false, this.token});
-}
-
-class _Launch {
-  final bool ok;
-  final int? port;
-  final String? error;
-  _Launch(this.ok, this.port, this.error);
 }
 
 /// Minimal FTP client (control + passive data), enough for STOR / RETR / MKD against
@@ -616,6 +545,8 @@ class LocalConsole {
   static const _hbFile = '/data/cybertime/heartbeat';
   static const _notifyFile = '/data/cybertime/notify.txt';
 
+  static const _overlayFile = '/data/cybertime/overlay.bin';
+
   // ps4lock.cmd = "seq locked mode seconds flags"  (the plugin reloads it when seq changes).
   Future<void> _writeCmd(bool locked, int seconds) async {
     final ch = _Ftp(ip, LanLink.ftpPort(type));
@@ -627,6 +558,12 @@ class LocalConsole {
           utf8.encode('$_seq ${locked ? 1 : 0} 0 $seconds 0\n'));
     } finally {
       ch.close();
+    }
+    // When locked, make sure the matching panel (no-time / paused) is on disk for the plugin to draw.
+    if (locked) {
+      try {
+        await _pushOverlay();
+      } catch (_) {}
     }
   }
 
@@ -640,6 +577,30 @@ class LocalConsole {
       ch.close();
     }
   }
+
+  // Build the on-screen panel (CTO1) for the current file-mode state and upload it to overlay.bin.
+  // The plugin draws it only while locked, so uploading it is harmless while playing.
+  Future<void> _pushOverlay() async {
+    final rem = _remainingSec();
+    _cachedStatus = {
+      'state': _paused ? 'paused' : (rem > 0 ? 'running' : 'idle'),
+      'remainingSeconds': rem,
+      'deviceName': deviceName,
+    };
+    final bytes = await _overlayBytes();
+    if (bytes == null) return; // playing with time: nothing to draw
+    final ch = _Ftp(ip, LanLink.ftpPort(type));
+    try {
+      await ch.connect(const Duration(seconds: 8));
+      await ch.mkd('/data/cybertime');
+      await ch.store(_overlayFile, bytes);
+    } finally {
+      ch.close();
+    }
+  }
+
+  /// Put the default "no time" panel on the console right after linking, so the first locked game shows it.
+  Future<void> ensureOverlay() => fileMode ? _pushOverlay() : Future.value();
 
   int _remainingSec() {
     if (_paused) return _pausedRemaining;

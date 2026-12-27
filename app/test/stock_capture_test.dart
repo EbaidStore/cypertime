@@ -82,7 +82,7 @@ void main() {
       );
       await tapText('دخول');
 
-      await tapText('المشروبات');
+      await tapText('المخزن');
       await save('20-stock-items');
       await tap(find.text('إضافة صنف'));
       await save('20a-add-stock-item');

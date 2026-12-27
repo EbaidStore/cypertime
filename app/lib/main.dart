@@ -15,6 +15,8 @@ import 'package:url_launcher/url_launcher.dart';
 import 'core/api.dart';
 import 'core/lan_link.dart';
 import 'core/sync_cache.dart';
+import 'core/sync_controller.dart';
+import 'core/sync_banner.dart';
 import 'features/customers/customers.dart';
 import 'features/cafe/cafe.dart';
 import 'features/shifts/shifts.dart';
