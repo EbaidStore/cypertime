@@ -102,7 +102,7 @@ class _OperationsState extends State<OperationsScreen> {
       final bytes = await doc.save();
       final name = 'CyberTime-day-${r['day']}.pdf';
       if (!kIsWeb && Platform.isWindows) {
-        final path = await FilePicker.saveFile(fileName: name, type: FileType.custom, allowedExtensions: ['pdf'], bytes: bytes);
+       final path = await FilePicker.saveFile(fileName: name, type: FileType.custom, allowedExtensions: ['pdf'], bytes: bytes);
         if(path!=null) {
           await File(path.toLowerCase().endsWith('.pdf')?path:'$path.pdf').writeAsBytes(bytes,flush:true);
           if(mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تم حفظ تقرير اليوم PDF')));
