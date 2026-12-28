@@ -1,0 +1,30 @@
+name: PS4 0.8.2-r1 overlay hardware candidate
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+      - name: Host smoke test for overlay policy
+        run: gcc -Wall -Wextra -Werror payload-source/tests/rc5_policy_test.c -o /tmp/rc5-test && /tmp/rc5-test
+      - name: Set up PS4 SDK
+        run: bash payload-source/setup-all-ps4-sdks.sh
+      - name: Build GoldHEN-compatible toolchain
+        run: OO_BASE="$HOME/.local/openorbis" OUT="$HOME/.local/openorbis-goldhen" bash payload-source/setup-goldhen-toolchain.sh
+      - name: Build separate candidate (does not replace app's stable PRX)
+        run: |
+          cp payload-source/labs/cybertime_input_0.8.2_r1.c payload-source/goldhen/cybertime_input.c
+          export OO_PS4_TOOLCHAIN="$HOME/.local/openorbis-goldhen"
+          export GOLDHEN_SDK="$HOME/.local/GoldHEN_Plugins_SDK"
+          export GOLDHEN_REPO="$HOME/.local/GoldHEN_Plugins_Repository"
+          make -C "$GOLDHEN_SDK" PRINTF=1 DEBUGFLAGS=1
+          bash payload-source/build-plugins-official.sh
+          test -s payload-source/build/ps4/cybertime_input.prx
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CyberTime-PS4-0.8.2-r1-Candidate
+          path: payload-source/build/ps4/cybertime_input.prx

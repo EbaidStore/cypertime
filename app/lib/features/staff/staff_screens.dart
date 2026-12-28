@@ -33,7 +33,7 @@ class _StaffScreenState extends State<StaffScreen> {
       }
       if (!mounted) return;
       setState(() {
-        users = list;
+        users = {for (final user in list) user['id']: user}.values.toList();
         code = codeRes?['code']?.toString();
         error = null;
       });
@@ -188,6 +188,8 @@ class _StaffScreenState extends State<StaffScreen> {
                     style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                   ),
                   const SizedBox(height: 8),
+                  if (rows.where((u)=>u['active']==true).any((u)=>rows.where((v)=>v['active']==true && v['id']!=u['id'] && '${v['fullName']}'.trim().toLowerCase()=='${u['fullName']}'.trim().toLowerCase()).isNotEmpty))
+                    const Padding(padding: EdgeInsets.only(bottom:8), child: Text('توجد حسابات نشطة بنفس الاسم. راجع اسم المستخدم ورقم الحساب وأوقف الحساب الزائد بعد التأكد؛ لم نحذف أي سجل وردية.')),
                   for (final user in rows)
                     Card(
                       margin: const EdgeInsets.only(bottom: 8),
@@ -205,7 +207,7 @@ class _StaffScreenState extends State<StaffScreen> {
                               user['username'].toString(),
                         ),
                         subtitle: Text(
-                          '${user['username']} · '
+                          '${user['username']} · #${user['id']} · '
                           '${user['role'] == 'owner' ? 'صاحب المحل' : 'استاف'}'
                           '${user['active'] == true ? '' : ' · موقوف'}',
                         ),

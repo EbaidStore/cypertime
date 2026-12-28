@@ -59,7 +59,7 @@ public static class DeviceLinkApi
             if(await db.Devices.AnyAsync(x=>x.Id!=id&&x.Ip==ip.ToString()&&x.Port==req.Port&&x.Active&&!x.IsVirtual))return Fail("العنوان والبورت مسجلان لجهاز آخر",409);
             var token=string.IsNullOrWhiteSpace(req.Token)?d.Ip==ip.ToString()&&d.Port==req.Port?d.Token:null:req.Token.Trim();
             if(d.Ip!=ip.ToString()||d.Port!=req.Port||d.Token!=token||d.IsVirtual)
-            { d.IsVirtual=false;d.PairedAt=null;d.Online=false;d.LastSeenAt=null;d.LastHeartbeatAt=null;d.InputLockState=null;d.InputLockReportedAt=null;d.HeartbeatsEnabled=false;d.LastError=null; }
+            { d.IsVirtual=false;d.PairedAt=null;d.RelayKey=null;d.RelaySeenAt=null;d.Online=false;d.LastSeenAt=null;d.LastHeartbeatAt=null;d.InputLockState=null;d.InputLockReportedAt=null;d.HeartbeatsEnabled=false;d.LastError=null; }
             d.Ip=ip.ToString();d.Port=req.Port;d.Token=token;d.TokenHint=token==null?null:token[..Math.Min(4,token.Length)];
             await db.SaveChangesAsync();await tx.CommitAsync();return Results.Json(Dto.Device(d,null,Clock.Now));
         });
@@ -162,7 +162,7 @@ public static class DeviceLinkApi
             var d=await db.Devices.SingleOrDefaultAsync(x=>x.Id==id&&x.Active);
             if(d==null)return Fail("الجهاز غير موجود",404);
             if(await Busy(db,id))return Fail("حصّل الجلسة المفتوحة أولًا",409);
-            d.PairedAt=null;d.Token=null;d.TokenHint=null;d.Online=false;d.LastSeenAt=null;d.LastHeartbeatAt=null;d.InputLockState=null;d.InputLockReportedAt=null;d.HeartbeatsEnabled=false;d.LastError=null;
+            d.PairedAt=null;d.RelayKey=null;d.RelaySeenAt=null;d.Token=null;d.TokenHint=null;d.Online=false;d.LastSeenAt=null;d.LastHeartbeatAt=null;d.InputLockState=null;d.InputLockReportedAt=null;d.HeartbeatsEnabled=false;d.LastError=null;
             await db.SaveChangesAsync();await tx.CommitAsync();return Results.Json(new{ok=true});
         });
     }

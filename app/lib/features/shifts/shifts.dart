@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../core/api.dart';
@@ -11,6 +12,14 @@ String _when(Object? v) {
   final d = DateTime.tryParse('$v')?.toLocal();
   if (d == null) return '—';
   return '${d.day}/${d.month}/${d.year} · ${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+}
+
+String _duration(Object? opened, Object? closed) {
+  final start=DateTime.tryParse('$opened');
+  if(start==null) return '—';
+  final end=DateTime.tryParse('$closed') ?? DateTime.now();
+  final minutes=end.difference(start).inMinutes.clamp(0, 999999).toInt();
+  return '${minutes ~/ 60} س ${minutes % 60} د';
 }
 
 num? _number(String s) {
@@ -38,6 +47,14 @@ class ShiftsScreen extends StatefulWidget {
 
 class _ShiftsScreenState extends State<ShiftsScreen> {
   late Future<List<RowData>> rows = load();
+  Timer? _clock;
+  @override
+  void initState() {
+    super.initState();
+    _clock=Timer.periodic(const Duration(minutes: 1), (_) { if(mounted) setState((){}); });
+  }
+  @override
+  void dispose() { _clock?.cancel(); super.dispose(); }
   Future<List<RowData>> load() async =>
       _rows(await widget.api.request('/api/shifts'));
   void reload() => setState(() {
@@ -114,7 +131,7 @@ class _ShiftsScreenState extends State<ShiftsScreen> {
                   ),
                   title: Text('وردية ${row['cashier']}'),
                   subtitle: Text(
-                    '${row['closedAt'] == null ? 'مفتوحة' : 'مقفولة'} · ${_when(row['openedAt'])}',
+                    '${row['closedAt'] == null ? 'مفتوحة' : 'مقفولة'} · ${_when(row['openedAt'])} · ${_duration(row['openedAt'],row['closedAt'])}',
                   ),
                   trailing: const Icon(Icons.chevron_left),
                   onTap: () async {
@@ -255,6 +272,7 @@ class _DetailsState extends State<_Details> {
               style: Theme.of(context).textTheme.titleLarge,
             ),
             Text('اتفتحت ${_when(s['openedAt'])}'),
+            Text('مدة الوردية: ${_duration(s['openedAt'],s['closedAt'])}'),
             if (closed)
               Text('قفلها ${s['closedBy']} · ${_when(s['closedAt'])}'),
             Card(

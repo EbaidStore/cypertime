@@ -93,10 +93,10 @@ public static class AuthApi
         {
             if (string.IsNullOrWhiteSpace(req.ShopName)) return Results.Json(new { error = "اكتب اسم المحل" }, statusCode: 400);
             if (string.IsNullOrWhiteSpace(req.Username)) return Results.Json(new { error = "اكتب اسم المستخدم" }, statusCode: 400);
-            var username = req.Username!.Trim();
+            var username = req.Username!.Trim().ToLowerInvariant();
             if (username.Length > 64) return Results.Json(new { error = "اسم المستخدم طويل جدًا" }, statusCode: 400);
             if (PasswordPolicy.Check(req.Password, username) is string weak) return Results.Json(new { error = weak }, statusCode: 400);
-            if (await db.Users.IgnoreQueryFilters().AnyAsync(u => u.Username == username))
+            if (await db.Users.IgnoreQueryFilters().AnyAsync(u => u.Username.ToLower() == username.ToLower()))
                 return Results.Json(new { error = "اسم المستخدم موجود بالفعل" }, statusCode: 409);
 
             var shop = new Shop
@@ -147,10 +147,10 @@ public static class AuthApi
             var c = (req.Code ?? "").Trim().ToUpperInvariant();
             if (c.Length < 4) return Results.Json(new { error = "اكتب كود المحل" }, statusCode: 400);
             if (string.IsNullOrWhiteSpace(req.Username)) return Results.Json(new { error = "اكتب اسم المستخدم" }, statusCode: 400);
-            var username = req.Username!.Trim();
+            var username = req.Username!.Trim().ToLowerInvariant();
             if (username.Length > 64) return Results.Json(new { error = "اسم المستخدم طويل جدًا" }, statusCode: 400);
             if (PasswordPolicy.Check(req.Password, username) is string weak) return Results.Json(new { error = weak }, statusCode: 400);
-            if (await db.Users.IgnoreQueryFilters().AnyAsync(u => u.Username == username))
+            if (await db.Users.IgnoreQueryFilters().AnyAsync(u => u.Username.ToLower() == username.ToLower()))
                 return Results.Json(new { error = "اسم المستخدم موجود بالفعل" }, statusCode: 409);
 
             var setting = await db.Settings.IgnoreQueryFilters().FirstOrDefaultAsync(s => s.Key == "shopCode" && s.Value == c);
@@ -252,13 +252,13 @@ public static class AuthApi
             if (!ctx.Can(Perms.Staff)) return Forbid();
             if (string.IsNullOrWhiteSpace(req.Username) || string.IsNullOrWhiteSpace(req.Password))
                 return Results.Json(new { error = "اسم المستخدم وكلمة السر مطلوبين" }, statusCode: 400);
-            var username = req.Username.Trim();
+            var username = req.Username.Trim().ToLowerInvariant();
             if (PasswordPolicy.Check(req.Password, username) is string weak)
                 return Results.Json(new { error = weak }, statusCode: 400);
             // Only an owner may create another owner or grant permissions; staff managers cannot escalate.
             if (req.Role == "owner" && !ctx.IsOwner()) return Forbid();
             if (!ctx.IsOwner() && req.Permissions != null && req.Permissions.Any(p => !ctx.Can(p))) return Forbid();
-            if (await db.Users.AnyAsync(u => u.Username == username))
+            if (await db.Users.IgnoreQueryFilters().AnyAsync(u => u.Username.ToLower() == username.ToLower()))
                 return Results.Json(new { error = "اسم المستخدم موجود بالفعل" }, statusCode: 409);
 
             var user = new User

@@ -12,7 +12,7 @@ cp -r "$T/plugin_template" "$T/cybertime_test"; rm -rf "$T/cybertime_test/build"
 sed -i 's/ -lSceSysmodule//' "$T/cybertime_test/Makefile"
 cp -r "$T/plugin_template" "$T/cybertime_input"; rm -rf "$T/cybertime_input/build" "$T/cybertime_input/source/main.c"; mkdir -p "$T/cybertime_input/include"
 cp goldhen/cybertime_input.c goldhen/tv_overlay.c src/gate.c src/input_gate.c "$T/cybertime_input/source/"
-cp goldhen/tv_overlay.h goldhen/pad_neutral.h src/gate.h src/input_gate.h "$T/cybertime_input/include/"
+cp goldhen/tv_overlay.h goldhen/pad_neutral.h goldhen/rc5_policy.h src/gate.h src/input_gate.h "$T/cybertime_input/include/"
 sed -i 's#"../src/input_gate.h"#"input_gate.h"#' "$T/cybertime_input/source/cybertime_input.c"
 sed -i 's/^LIBS := .*/LIBS := -lSceLibcInternal -lScePad -lSceVideoOut -lGoldHEN_Hook -lkernel/' "$T/cybertime_input/Makefile"
 (cd "$T/cybertime_test" && make) && (cd "$T/cybertime_input" && make)

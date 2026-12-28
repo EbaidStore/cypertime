@@ -569,7 +569,17 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
         body: {'ip': address, 'port': 34288},
         method: 'PUT',
       );
-      if (!kIsWeb && (type == 'ps4' || type == 'ps5')) {
+      if (!kIsWeb && type == 'ps4') {
+        final link = LanLink(onStep: (s) { if (mounted) setState(() => linkStatus = s); });
+        final result = await link.linkDevice(ip: address, type: type, pluginOnly: true);
+        if (!result.ok) throw ApiError(0, result.error ?? 'الربط ما كملش');
+        final setup = await widget.api.request('/api/devices/$id/link/relay', body: {}) as Map;
+        final key = setup['key'] as String;
+        await LanLink.prepareRelay(address, key);
+        // The main shop board performs the first poll when this sheet closes.
+        if (mounted) setState(() { busy = false; linkStatus = 'تم التثبيت والتحقق من الهوية. حالة الشبكة تظهر على لوحة الأجهزة بعد الرجوع؛ لا تحتاج فتح لعبة.'; });
+        return;
+      } else if (!kIsWeb && type == 'ps5') {
         // Upload + launch the payload from THIS device over the LAN. The cloud server can't reach
         // the shop's consoles, so linking happens client-side; the device itself (name, price, IP)
         // is already registered on the server above.

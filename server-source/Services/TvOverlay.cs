@@ -66,7 +66,7 @@ public static class TvOverlay
     }
 
     /// <summary>A small number that changes whenever the picture would change; sent with every heartbeat.</summary>
-    public static int Revision(Panel? p) => p == null ? 0 : (int)(Fnv(p.Key + "|" + p.Title + "|" + p.TotalValue) & 0x7fffffff) | 1;
+    public static int Revision(Panel? p) => p == null ? 0 : (int)(Fnv(p.Key + "|" + p.Title + "|" + p.Subtitle + "|" + p.TotalValue + "|" + string.Join("|",p.Time.Concat(p.Items).Select(r=>r.Label+":"+r.Value))) & 0x7fffffff) | 1;
 
     static uint Fnv(string s)
     {

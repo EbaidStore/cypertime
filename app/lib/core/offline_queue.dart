@@ -48,13 +48,17 @@ class QueuedOp {
 
 /// Persistent, ordered, replay-safe offline queue backed by flutter_secure_storage.
 class OfflineQueue {
-  OfflineQueue({FlutterSecureStorage? storage, Random? random})
+  OfflineQueue({FlutterSecureStorage? storage, Random? random, String? scope})
       : _s = storage ?? const FlutterSecureStorage(),
-        _rnd = random ?? Random.secure();
+        _rnd = random ?? Random.secure(),
+        _suffix = scope == null ? "" : ":" + base64Url.encode(utf8.encode(scope));
 
   static const queueKey = 'cybertime-offline-queue-v1';
   static const deadKey = 'cybertime-offline-dead-v1';
 
+  final String _suffix;
+  String get _queueKey => queueKey + _suffix;
+  String get _deadKey => deadKey + _suffix;
   final FlutterSecureStorage _s;
   final Random _rnd;
   Future<void> _tail = Future<void>.value();
@@ -89,8 +93,8 @@ class OfflineQueue {
   Future<void> _write(String key, List<QueuedOp> ops) =>
       _s.write(key: key, value: jsonEncode(ops.map((o) => o.toJson()).toList()));
 
-  Future<List<QueuedOp>> load() => _read(queueKey);
-  Future<List<QueuedOp>> deadLetters() => _read(deadKey);
+  Future<List<QueuedOp>> load() => _read(_queueKey);
+  Future<List<QueuedOp>> deadLetters() => _read(_deadKey);
   Future<int> pending() async => (await load()).length;
 
   /// Capture a mutating op for later replay. Returns the op (with its requestId),
@@ -111,13 +115,13 @@ class OfflineQueue {
       label: label,
     );
     final ops = await load()..add(op);
-    await _write(queueKey, ops);
+    await _write(_queueKey, ops);
     return op;
   });
 
   Future<void> clear() => _serial(() async {
-    await _s.delete(key: queueKey);
-    await _s.delete(key: deadKey);
+    await _s.delete(key: _queueKey);
+    await _s.delete(key: _deadKey);
   });
 
   /// Replay queued ops in order against the live API. Stops on the first network
@@ -132,22 +136,22 @@ class OfflineQueue {
       final op = ops.first;
       if (allowReplay != null && !allowReplay(op)) {
         dead.add(op); ops = ops.sublist(1);
-        await _write(deadKey, dead); await _write(queueKey, ops);
+        await _write(_deadKey, dead); await _write(_queueKey, ops);
         continue;
       }
       try {
         final b = <String, dynamic>{...?op.body, 'requestId': op.requestId};
         await api.request(op.path, body: b, method: op.method);
         ops = ops.sublist(1);
-        await _write(queueKey, ops);
+        await _write(_queueKey, ops);
         sent++;
       } on ApiError catch (e) {
         if (e.status == 0) break; // network still down: keep the queue intact
         // Server rejected it for a real reason (conflict/validation): dead-letter it.
         dead.add(op);
         ops = ops.sublist(1);
-        await _write(deadKey, dead);
-        await _write(queueKey, ops);
+        await _write(_deadKey, dead);
+        await _write(_queueKey, ops);
         sent++;
       }
     }

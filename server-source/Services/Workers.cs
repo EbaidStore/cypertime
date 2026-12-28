@@ -219,10 +219,10 @@ public class MonitorWorker : BackgroundService
                     }
 
                     var wasOnline = d.Online;
-                    var online = d.HeartbeatsEnabled && d.PairedAt != null && d.LastHeartbeatAt is long seen && now >= seen && now - seen <= 45;
+                    var online = Api.LanRelayApi.Connected(d, now);
                     d.Online = online;
 
-                    var offlineFor = now - (d.LastHeartbeatAt ?? d.PairedAt ?? now);
+                    var offlineFor = now - (Api.LanRelayApi.LastContact(d) ?? d.PairedAt ?? now);
                     if (!online && offlineFor >= OfflineMidSessionGrace)
                     {
                         var live = openSessions.FirstOrDefault(s => s.DeviceId == d.Id);
@@ -230,7 +230,7 @@ public class MonitorWorker : BackgroundService
                         {
                             // A transient Wi-Fi drop must not close a bill. Once the grace
                             // period passes, freeze it at the last confirmed heartbeat.
-                            var cutoff = Math.Max(live.StartedAt, d.LastHeartbeatAt ?? d.LastSeenAt ?? live.StartedAt);
+                            var cutoff = Math.Max(live.StartedAt, Api.LanRelayApi.LastContact(d) ?? live.StartedAt);
                             if (await EndIfUnchanged(db, live, Math.Min(now, cutoff), now, "device_offline", ct))
                             {
                                 openSessions.Remove(live);

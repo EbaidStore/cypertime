@@ -55,6 +55,10 @@ public class Device : ISyncable
     public int SortOrder { get; set; }
     public string? Notes { get; set; }
     public long? LastSeenAt { get; set; }
+    public string? RelayKey { get; set; }
+    public long? RelaySeenAt { get; set; }
+    public string? RelayWriterId { get; set; }
+    public long? RelayWriterUntil { get; set; }
     public long? LastHeartbeatAt { get; set; } // Actual inbound callback, never a synthetic probe
     public bool Online { get; set; }
     public string ConsoleState { get; set; } = "idle";

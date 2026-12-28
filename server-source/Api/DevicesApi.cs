@@ -141,6 +141,10 @@ public static class DevicesApi
                 if (!await ReserveName(db, name, d.Id)) return CustomerApi.Error("فيه جهاز بنفس الاسم", 409);
                 d.Name = name;
             }
+            if ((req.Type != null && req.Type != d.Type) || (req.Ip != null && req.Ip.Trim() != d.Ip) || (req.Port != null && req.Port != d.Port) || (req.Token != null && req.Token.Trim() != d.Token) || (req.IsVirtual is bool iv && iv != d.IsVirtual))
+            {
+                d.RelayKey=null; d.RelaySeenAt=null; d.PairedAt=null; d.Online=false; d.LastHeartbeatAt=null; d.LastSeenAt=null; d.InputLockReportedAt=null;
+            }
             if (req.Type is "pc" or "ps5" or "ps4" or "billiard") d.Type = req.Type;
             if (req.Ip != null) d.Ip = string.IsNullOrWhiteSpace(req.Ip) ? null : req.Ip.Trim();
             if (req.Port is int p && p > 0) d.Port = p;
@@ -294,7 +298,8 @@ public static class DevicesApi
             if (!ctx.Can(Services.Perms.Devices)) return Forbid();
             var d = await db.Devices.FindAsync(id);
             if (d == null) return NotFound();
-            d.PairedAt = null;
+            if (await db.Sessions.AnyAsync(x=>x.DeviceId==id && (x.State=="running" || x.State=="paused" || x.State=="ended"))) return CustomerApi.Error("حصّل الجلسة قبل فك الربط",409);
+            d.PairedAt = null; d.RelayKey=null; d.RelaySeenAt=null;
             d.Token = null;
             d.TokenHint = null;
             await db.SaveChangesAsync();

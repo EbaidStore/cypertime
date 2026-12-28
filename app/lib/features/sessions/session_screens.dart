@@ -453,6 +453,8 @@ class _SessionSheetState extends State<SessionSheet> {
         builder: (ctx) => SimpleDialog(
           title: const Text('تغيير نوع اللعب من الآن'),
           children: [
+            if (device['multiRate'] == null || (device['multiRate'] as num? ?? 0) <= 0)
+              const Padding(padding: EdgeInsets.all(12), child: Text('سعر المالتي غير محدد. اطلب من المدير إضافته في إعدادات الجهاز.')),
             for (final option in options)
               if (option.$2 is num && (option.$2 as num) > 0)
                 SimpleDialogOption(
@@ -955,7 +957,7 @@ class _SessionSheetState extends State<SessionSheet> {
                         label: const Text('سجل الحركة'),
                       ),
                     if (running || paused)
-                      TextButton.icon(onPressed: busy ? null : changePlayMode, icon: const Icon(Icons.group), label: const Text('عادي / زوجي / مالتي')),
+                      TextButton.icon(onPressed: busy ? null : changePlayMode, icon: const Icon(Icons.group), label: const Text('تغيير السنجل / المالتي')),
                     if (running || paused)
                       TextButton.icon(
                         onPressed: busy ? null : transfer,
@@ -1052,7 +1054,9 @@ class _MenuPickerSheetState extends State<MenuPickerSheet> {
               padding: EdgeInsets.all(20),
               child: Center(child: CircularProgressIndicator()),
             ),
-          if (items != null) Flexible(child: ListView(shrinkWrap: true, children: [
+          if (items != null && !items!.any((i) => i['active'] != false))
+            const Padding(padding: EdgeInsets.all(12), child: Text('لا توجد أصناف مفعّلة في الكافيه. أضف الأصناف من إدارة المخزون.')),
+          if (items != null && items!.any((i) => i['active'] != false)) Flexible(child: ListView(shrinkWrap: true, children: [
           for (final item in items!.where((i) => i['active'] != false))
             ListTile(
               enabled: ((item['stock'] as num?)?.toInt() ?? 0) > 0,
@@ -1062,7 +1066,7 @@ class _MenuPickerSheetState extends State<MenuPickerSheet> {
                 item['emoji'],
               ),
               title: Text(item['name']?.toString() ?? ''),
-              subtitle: Text('متاح: ${item['stock'] ?? 0}'),
+              subtitle: Text(((item['stock'] as num?)?.toInt() ?? 0) > 0 ? 'متاح: ${item['stock']}' : 'المخزون نفد؛ راجع المسؤول'),
               trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                 Text(egpLabel(item['price']), style: const TextStyle(fontWeight: FontWeight.bold)),
                 IconButton(tooltip: 'كمية', icon: const Icon(Icons.playlist_add),

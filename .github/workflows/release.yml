@@ -5,12 +5,12 @@
 #   - Web (نسخة المتصفح)
 #   - Backend (.NET 10 publish) + سكربت خدمة Windows
 # التطبيق واحد Flutter بأدوار (كاشير/منصّة/موبايل)، فنسخة ويندوز واحدة تغطّي الكاشير والمنصّة.
-name: Build CyberTime 1.7.2
+name: Build CyberTime 1.7.3 RC5
 on:
   workflow_dispatch:
   push:
     tags: [ 'v1.7*' ]
-    branches: [ main, master, rc4-merged ]
+    branches: [ main, master, rc4-merged, rc5-staff-sync ]
 
 env:
   SHOP_SERVER: https://cybertime.runasp.net

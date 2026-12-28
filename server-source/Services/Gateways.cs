@@ -214,14 +214,38 @@ public sealed class FtpConsoleGateway : IConsoleGateway
     public Task<ConsoleResult> ShutdownAsync(Device d) => Unsupported();
 }
 
+public sealed class RelayConsoleGateway : IConsoleGateway
+{
+    private static Task<ConsoleResult> Accepted() => Task.FromResult(ConsoleResult.Success());
+    private static Task<ConsoleResult> Unsupported() => Task.FromResult(ConsoleResult.Fail("هذا الأمر غير متاح عبر ربط الشبكة؛ استخدم الجلسة للتحكم",409));
+    public Task<ConsoleResult> StartAsync(Device d,int minutes,string mode,string scope,int leaseSeconds,bool clearBill) =>
+        Api.LanRelayApi.Connected(d,Clock.Now)?Accepted():Task.FromResult(ConsoleResult.Fail("الجهاز غير متصل بشبكة المحل",409));
+    public Task<ConsoleResult> ResumeAsync(Device d) => StartAsync(d,1,"session","session",0,false);
+    public Task<ConsoleResult> ExtendAsync(Device d,int minutes) => Accepted();
+    public Task<ConsoleResult> PauseAsync(Device d) => Accepted();
+    public Task<ConsoleResult> StopAsync(Device d,string powerAction) => powerAction=="none"?Accepted():Unsupported();
+    public Task<ConsoleResult> LockAsync(Device d,bool locked) => Unsupported();
+    public Task<ConsoleResult> LeaseAsync(Device d,int seconds) => Accepted();
+    public Task<ConsoleResult> SetAgentAsync(Device d,string url,int intervalMs,bool enabled=true) => Unsupported();
+    public Task<ConsoleResult> DisconnectAsync(Device d) => Unsupported();
+    public Task<ConsoleResult> SetDeviceAsync(Device d,string name) => Accepted();
+    public Task<ConsoleResult> NotifyAsync(Device d,string text) => Unsupported();
+    public Task<ConsoleResult> HealthAsync(Device d) => Api.LanRelayApi.Connected(d,Clock.Now)?Accepted():Task.FromResult(ConsoleResult.Fail("الجهاز غير متصل",409));
+    public Task<ConsoleResult> StatusAsync(Device d) => Unsupported();
+    public Task<ConsoleResult> ShutdownAsync(Device d) => Unsupported();
+}
+
 public class ConsoleGateways
 {
     public HttpConsoleGateway Http { get; } = new();
     public VirtualConsoleGateway Virtual { get; } = new();
     public FtpConsoleGateway Ftp { get; } = new();
-    // Keep virtual and FTP-only device control distinct.
+    public RelayConsoleGateway Relay { get; } = new();
+    // Relay transitions commit to the central ledger; the LAN writer reads desired state next poll.
+    // A virtual-style response here is a database acceptance, NOT a physical lock confirmation.
     public IConsoleGateway For(Device d) =>
         (d.IsVirtual || d.Type == "billiard") ? Virtual
+        : Api.LanRelayApi.IsRelay(d) ? Relay
         : d.Type == "ps4" && d.Token == null && d.InputLockState == "plugin-ftp" ? Ftp
         : Http;
 }
