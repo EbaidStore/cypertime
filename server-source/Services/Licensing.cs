@@ -197,7 +197,11 @@ public class LicenseGuard
         var err = Verify(signed, PublicKeyPem(), out var payload);
         if (err != null) return err;
         if (payload!.MachineId != MachineId) return "الرخصة اللي رجعت مش لنفس الكمبيوتر";
-        await File.WriteAllTextAsync(LicensePath, JsonSerializer.Serialize(signed), ct);
+        var temp=LicensePath+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try {
+            await File.WriteAllTextAsync(temp,JsonSerializer.Serialize(signed),ct);
+            File.Move(temp,LicensePath,true);
+        } finally { if(File.Exists(temp)) File.Delete(temp); }
         lock (_gate) { _lastSeen = Clock.Now; try { File.WriteAllText(ClockPath, _lastSeen.ToString()); } catch { } }
         Load();
         LastRefreshAt = Clock.Now; LastRefreshError = null;
@@ -248,7 +252,9 @@ public class LicenseGuard
         LicensePayload? p;
         lock (_gate) p = _payload;
         if (!Enforced || p == null || p.MachineId != MachineId) return;
-        foreach (var shop in await db.Shops.IgnoreQueryFilters().Where(s => s.Status != "archived").ToListAsync())
+        var shops=await db.Shops.IgnoreQueryFilters().Where(s => s.Status != "archived").ToListAsync();
+        if(shops.Count>1) { _log.LogError("Machine license not mirrored: multiple local shops require operator review"); return; }
+        foreach (var shop in shops)
         {
             shop.ExpiresAt = p.ExpiresAt; shop.Plan = p.Plan; shop.DeviceLimit = p.DeviceLimit;
         }

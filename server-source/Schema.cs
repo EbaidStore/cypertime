@@ -25,6 +25,7 @@ public static class Schema
             ("MenuItems", "Image", "TEXT NULL"),
         };
 
+        foreach (var ddl in newTables) await db.Database.ExecuteSqlRawAsync(ddl);
         foreach (var (table, column, ddl) in wanted)
         {
             var exists = await ColumnExistsAsync(db, table, column);
@@ -32,8 +33,7 @@ public static class Schema
             // These values come only from the fixed `wanted` table above, never from a request.
             // Build the DDL as a plain SQL string so EF does not mistake identifiers for parameters.
             var sql = "ALTER TABLE \"" + table + "\" ADD COLUMN \"" + column + "\" " + ddl;
-            try { await db.Database.ExecuteSqlRawAsync(sql); }
-            catch { /* table may not exist yet on a brand-new file; EnsureCreated already made it */ }
+            await db.Database.ExecuteSqlRawAsync(sql);
         }
 
         // Codes created before tiers existed were saved with the period in "Plan".
@@ -45,11 +45,7 @@ public static class Schema
         catch { }
 
         // New tables that EnsureCreated cannot add to an existing database.
-        foreach (var ddl in newTables)
-        {
-            try { await db.Database.ExecuteSqlRawAsync(ddl); }
-            catch { }
-        }
+
     }
 
     private static readonly string[] newTables =

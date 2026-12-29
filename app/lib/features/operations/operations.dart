@@ -39,6 +39,78 @@ class _OperationsState extends State<OperationsScreen> {
     });
   }
 
+<<<<<<< Updated upstream
+=======
+  bool exporting = false;
+  Future<void> exportToday() async {
+    if (exporting) return;
+    setState(() => exporting = true);
+    try {
+      final r = await widget.api.request('/api/reports/day') as Map;
+      final regular = pw.Font.ttf(await rootBundle.load('assets/fonts/Almarai-Regular.ttf'));
+      final bold = pw.Font.ttf(await rootBundle.load('assets/fonts/Almarai-Bold.ttf'));
+      final doc = pw.Document(theme: pw.ThemeData.withFont(base: regular, bold: bold));
+      String amount(Object? value) => (value as num? ?? 0).toStringAsFixed(2);
+      String duration(Object? value) {
+        final seconds = (value as num? ?? 0).toInt();
+        return '${seconds ~/ 3600}:${(seconds ~/ 60 % 60).toString().padLeft(2,'0')}';
+      }
+      pw.Widget metric(String label, Object? value) => pw.Padding(
+        padding: const pw.EdgeInsets.symmetric(vertical: 3),
+        child: pw.Row(children: [
+          pw.Expanded(child: pw.Text(label)), pw.Text(amount(value), textDirection: pw.TextDirection.ltr),
+        ]),
+      );
+      pw.Widget tableRow(List<String> cells, {bool header=false}) => pw.Container(
+        color: header ? PdfColors.grey200 : null,
+        padding: const pw.EdgeInsets.symmetric(vertical: 5),
+        child: pw.Row(children: [for(final cell in cells) pw.Expanded(child: pw.Text(cell, style: pw.TextStyle(fontSize: 9, fontWeight: header?pw.FontWeight.bold:pw.FontWeight.normal)))]),
+      );
+      doc.addPage(pw.MultiPage(
+        pageFormat: PdfPageFormat.a4, textDirection: pw.TextDirection.rtl,
+        margin: const pw.EdgeInsets.all(32), maxPages: 200,
+        header: (_) => pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.stretch, children: [
+          pw.Text('CyberTime | ${r['shop']}', style: pw.TextStyle(font: bold, fontSize:16)),
+          pw.Text('تقرير شغل اليوم  ${r['day']} · جنيه مصري'),
+          pw.Divider(),
+        ]),
+        build: (_) => [
+          metric('إجمالي الفواتير',r['sales']),
+          metric('وقت اللعب',r['time']),
+          metric('طلبات الكافيه',r['items']),
+          metric('فواتير نقدية',r['cash']),
+          metric('فواتير آجلة',r['deferred']),
+          metric('المصروفات المسجلة',r['expenses']),
+          metric('حسابات الجلسات غير المحصلة (ليست إيرادًا محصلاً)',r['outstanding']),
+          pw.SizedBox(height: 12),
+          pw.Text('الفواتير (${r['invoiceCount']})',style: pw.TextStyle(font:bold,fontSize:13)),
+          tableRow(['الرقم','الجهاز','الكاشير','الوقت','القيمة','الدفع'],header:true),
+          for(final i in (r['invoices'] as List).whereType<Map>())
+            tableRow(['${i['number']}','${i['deviceName']}','${i['cashierName']}','${i['at']}',amount(i['total']),'${i['paymentMethod']}']),
+          pw.SizedBox(height:12),
+          pw.Text('الورديات',style:pw.TextStyle(font:bold,fontSize:13)),
+          tableRow(['الموظف','البداية','النهاية','ساعات:دقائق'],header:true),
+          for(final s in (r['shifts'] as List).whereType<Map>())
+            tableRow(['${s['cashier']}','${s['openedAt']}','${s['closedAt']??'مفتوحة'}',duration(s['durationSeconds'])]),
+        ],
+      ));
+      final bytes = await doc.save();
+      final name = 'CyberTime-day-${r['day']}.pdf';
+      if (!kIsWeb && Platform.isWindows) {
+        final saved=await FilePicker.saveFile(fileName:name,type:FileType.custom,allowedExtensions:['pdf'],bytes:bytes);
+        if(saved!=null) {
+          if(mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تم حفظ تقرير اليوم PDF')));
+        }
+      } else {
+        final ok=await Printing.sharePdf(bytes:bytes,filename:name);
+        if(!ok && mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('لم يتم تصدير الملف')));
+      }
+    } on Object catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(_error(e))));
+    } finally { if (mounted) setState(() => exporting=false); }
+  }
+
+>>>>>>> Stashed changes
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(

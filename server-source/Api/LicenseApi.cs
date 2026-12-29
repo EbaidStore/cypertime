@@ -14,7 +14,7 @@ public record LicenseCheckReq(string? LicenseKey, string? DeviceId, string? AppV
 /// </summary>
 public static class LicenseApi
 {
-    public const int GraceDays = 7;
+    public const int GraceDays = LicenseRules.GraceDays;
 
     // Asymmetric signing: the phone/desktop apps only ever hold the PUBLIC key, so a copied app
     // cannot mint licenses. The private key lives next to the data-protection keys.

@@ -13,10 +13,10 @@ Future<void> tapText(WidgetTester tester, String label) async {
   await tester.pumpAndSettle();
 }
 
-Future<void> signIn(WidgetTester tester, FakeState state, {String user = 'demo-owner'}) async {
+Future<void> signIn(WidgetTester tester, FakeState state, {String user = 'demo-owner', Size viewport = const Size(390, 844)}) async {
   FakeApi.sharedFakeState = state;
   await loadTestFonts(tester);
-  tester.view.physicalSize = const Size(390, 844);
+  tester.view.physicalSize = viewport;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
@@ -43,8 +43,12 @@ void main() {
     final free = state.devices.firstWhere((d) => d['id'] == 2);
     expect(free['session'], isNull);
 
-    await tapText(tester, 'ابدأ جلسة');
+    final idleCard = find.byKey(const ValueKey('device-card-2'));
+    await tester.ensureVisible(idleCard);
+    await tester.tap(idleCard);
+    await tester.pumpAndSettle();
     expect(find.text('بداية جلسة · PS4-02'), findsOneWidget);
+    expect(free['session'], isNull); // A card tap must not start billing before confirmation.
     await tapText(tester, 'ابدأ الجلسة');
 
     expect(free['session'], isNotNull);
@@ -91,6 +95,61 @@ void main() {
     expect(state.devices.firstWhere((d) => d['id'] == 1)['session'], isNull);
     expect(state.invoices.length, 2);
   });
+
+  for (final viewport in [const Size(390, 844), const Size(1366, 768)]) {
+    testWidgets('card opens the same session tools at ${viewport.width}', (tester) async {
+      final state = FakeState();
+      await signIn(tester, state, viewport: viewport);
+      final card = find.byKey(const ValueKey('device-card-1'));
+      await tester.ensureVisible(card);
+      await tester.tap(card);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SessionSheet), findsOneWidget);
+      expect(find.text('تغيير السنجل / المالتي').hitTestable(), findsOneWidget);
+      expect(find.text('أضف مشروب').hitTestable(), findsOneWidget);
+      expect(find.text('نقل لجهاز تاني').hitTestable(), findsOneWidget);
+      expect(find.textContaining('إغلاق وتحصيل').hitTestable(), findsOneWidget);
+      expect(state.findSession(11)!['deviceId'], 1);
+      expect(state.calls, isNot(contains('POST /api/sessions/11/close')));
+      expect(state.calls, isNot(contains('POST /api/devices/1/session')));
+
+      await tapText(tester, 'تغيير السنجل / المالتي');
+      await tapText(tester, 'مالتي');
+      expect(state.findSession(11)!['rate'], 50.0);
+      expect(state.findSession(11)!['playLabel'], 'مالتي');
+      await tapText(tester, 'تغيير السنجل / المالتي');
+      await tapText(tester, 'سنجل');
+      expect(state.findSession(11)!['rate'], 25.0);
+      expect(state.findSession(11)!['playLabel'], 'عادي');
+      expect(state.calls.where((call) => call == 'POST /api/sessions/11/rate').length, 2);
+
+      await tapText(tester, 'أضف مشروب');
+      await tapText(tester, 'مياه معدنية');
+      expect((state.findSession(11)!['items'] as List).length, 2);
+
+      await tapText(tester, 'نقل لجهاز تاني');
+      final destination = find.descendant(
+        of: find.byType(SimpleDialog), matching: find.text('PS4-02'));
+      await tester.ensureVisible(destination);
+      await tester.tap(destination);
+      await tester.pumpAndSettle();
+      expect(state.findSession(11)!['deviceId'], 2);
+      expect(state.devices.firstWhere((d) => d['id'] == 1)['session'], isNull);
+      expect((state.findSession(11)!['items'] as List).length, 2);
+      expect(state.calls, contains('POST /api/sessions/11/transfer'));
+
+      await tester.tap(find.descendant(of: find.byType(SessionSheet), matching: find.byTooltip('إغلاق')));
+      await tester.pumpAndSettle();
+      final movedCard = find.byKey(const ValueKey('device-card-2'));
+      await tester.ensureVisible(movedCard);
+      await tester.tap(movedCard);
+      await tester.pumpAndSettle();
+      expect(find.byType(SessionSheet), findsOneWidget);
+      expect(find.text('تغيير السنجل / المالتي'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('staff cannot pause a session', (tester) async {
     final state = FakeState();

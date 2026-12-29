@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore;
 namespace CyberCafe.Api.Api;
 
 public record OpenShiftReq(decimal? OpeningCash);
-public record ExpenseReq(decimal? Amount, string? Description);
+public record ExpenseReq(decimal? Amount, string? Description, string? RequestId = null);
 public record CountItemReq(string? Name, string? Kind, int? MenuItemId, int? Expected, bool? Active);
 public record CountReq(int Id, int Actual, int Expected);
 public record CloseShiftReq(decimal? ActualCash, string? Note, List<CountReq>? Counts, long? ExpectedCashPiastres);
@@ -76,6 +76,8 @@ public static class ShiftApi
             var shift = await db.Shifts.SingleOrDefaultAsync(s => s.Id == id && s.ClosedAt == null);
             if (shift == null) return Invalid("الوردية مش مفتوحة", 409);
             if (!CanManage(ctx, shift)) return Denied();
+            if(req.RequestId!=null && !Guid.TryParse(req.RequestId,out _)) return Invalid("معرّف العملية غير صالح");
+            if(await Idem.SeenAsync(db,req.RequestId,Idem.ForRequest("expense:"+id,new {amount=Money.ToPiastres(req.Amount!.Value),description}))) return Results.Json(new {ok=true,replayed=true});
             db.ShiftExpenses.Add(new ShiftExpense { ShiftId = id, Amount = Money.ToPiastres(req.Amount!.Value),
                 Description = description, At = Clock.Now, By = ctx.Current().FullName });
             await db.SaveChangesAsync();
@@ -93,8 +95,6 @@ public static class ShiftApi
             if (shift == null) return Invalid("الوردية مش مفتوحة", 409);
             if (!CanManage(ctx, shift)) return Denied();
             var checklist = await Checklist(db);
-            if (!checklist.Any(x => x.Kind == "controller") || !checklist.Any(x => x.Kind == "fridge"))
-                return Invalid("صاحب المحل لازم يحدد الدرعات ومشروبات التلاجة في إعدادات الجرد قبل الإقفال", 409);
             if (req.Counts == null || req.Counts.Count != checklist.Count || req.Counts.Select(x => x.Id).Distinct().Count() != checklist.Count || req.Counts.Any(x => x.Actual is < 0 or > 1000000))
                 return Invalid("عدّ واكتب العدد الفعلي لكل بند قبل الإقفال (صفر لو مفيش)");
             var counts = req.Counts.ToDictionary(x => x.Id);
@@ -171,8 +171,8 @@ public static class ShiftApi
         var cash = await rows.Where(x => x.PaymentMethod == "cash").SumAsync(x => (long)x.Total);
         var other = await rows.Where(x => x.PaymentMethod == "wallet").SumAsync(x => (long)x.Total);
         var receipts = db.CustomerMoves.Where(x => x.ShiftId == shift.Id && (x.Kind == "topup" || x.Kind == "hours" || x.Kind == "settle"));
-        cash += await receipts.Where(x => x.Method == "cash").SumAsync(x => x.Amount);
-        other += await receipts.Where(x => x.Method == "wallet").SumAsync(x => x.Amount);
+        cash += await receipts.Where(x => x.Method == "cash").SumAsync(x => (long)x.Amount);
+        other += await receipts.Where(x => x.Method == "wallet").SumAsync(x => (long)x.Amount);
         var expenses = await db.ShiftExpenses.Where(x => x.ShiftId == shift.Id).SumAsync(x => (long)x.Amount);
         expenses += await db.PayrollMoves.Where(x => x.ShiftId == shift.Id && x.Method == "cash" && (x.Kind == "advance" || x.Kind == "payout")).SumAsync(x => (long)x.Amount);
         return (cash, other, expenses);

@@ -77,8 +77,8 @@ internal sealed class CloseShiftForm : CashierDialog
     {
         _expected = shift.Dec("expectedCash"); Body.Controls.Add(Ui.Label($"الكاشير: {shift.Str("cashier")} | العهدة {J.Money(shift.Dec("openingCash"))}", 580)); Body.Controls.Add(Ui.Label($"نقدي {J.Money(shift.Dec("cashSales"))} | غير نقدي {J.Money(shift.Dec("otherSales"))} | مصروفات {J.Money(shift.Dec("expenseTotal"))}", 580));
         Body.Controls.Add(Ui.Row(Ui.Label($"المتوقع: {J.Money(_expected)}", 360), _actual)); Body.Controls.Add(_difference); _actual.TextChanged += (_, _) => { _difference.Text = TryMoney(_actual.Text, out decimal n) ? $"الفرق الفعلي − المتوقع: {J.Money(n - _expected)}" : "أدخل المبلغ الفعلي بالجنيه"; };
-        var counts = shift.Prop("counts").Array().ToList(); _ready = counts.Any(x => x.Str("kind") == "controller") && counts.Any(x => x.Str("kind") == "fridge");
-        Body.Controls.Add(Ui.Label(_ready ? "الجرد: اكتب العدد الفعلي لكل بند (حتى لو صفر)" : "لا يمكن الإغلاق قبل ضبط جرد الدراعات والثلاجة من الإدارة", 580, 32));
+        var counts = shift.Prop("counts").Array().ToList(); _ready = true;
+        Body.Controls.Add(Ui.Label(counts.Count > 0 ? "الجرد: اكتب العدد الفعلي لكل بند (حتى لو صفر)" : "لا توجد بنود جرد. سيتم تسوية النقدية فقط.", 580, 32));
         _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "البند", ReadOnly = true, FillWeight = 55 }); _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "المتوقع", ReadOnly = true, FillWeight = 22 }); _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "الفعلي", FillWeight = 23 });
         foreach (var count in counts) { int row = _grid.Rows.Add(count.Str("name"), count.Int("expected"), ""); _grid.Rows[row].Tag = count.Int("id"); }
         Body.Controls.Add(_grid); Body.Controls.Add(_note); if (activeSessions > 0) Body.Controls.Add(Ui.Label($"تنبيه: يوجد {activeSessions} جلسة لم تُحصّل بعد.", 580));

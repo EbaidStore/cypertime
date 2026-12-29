@@ -10,6 +10,7 @@ class PurchaseSheet extends StatefulWidget {
 }
 
 class _PurchaseSheetState extends State<PurchaseSheet> {
+  final requestId = OfflineQueue().newRequestId();
   List<Map<String, dynamic>> suppliers = const [];
   int? supplierId;
   final invoiceNo = TextEditingController();
@@ -27,6 +28,10 @@ class _PurchaseSheetState extends State<PurchaseSheet> {
 
   @override
   void dispose() {
+    for (final line in lines) {
+      (line['qtyText'] as TextEditingController).dispose();
+      (line['costText'] as TextEditingController).dispose();
+    }
     invoiceNo.dispose();
     paid.dispose();
     note.dispose();
@@ -94,8 +99,24 @@ class _PurchaseSheetState extends State<PurchaseSheet> {
   }
 
   Future<void> save() async {
+    if (busy) return;
     if (lines.isEmpty) {
       setState(() => error = 'ضيف صنف واحد على الأقل');
+      return;
+    }
+    for(final line in lines) {
+      final count = int.tryParse(asciiDigits((line['qtyText'] as TextEditingController).text.trim()));
+      final cost = parseMoneyInput((line['costText'] as TextEditingController).text,max:10000);
+      if (count==null || count<1 || count>100000 || cost==null) {
+        setState(()=>error='راجع الكمية وسعر الوحدة في ${line['name']}');
+        return;
+      }
+      line['qty']=count;
+      line['unitCost']=cost;
+    }
+    final payment = parseMoneyInput(paid.text);
+    if (paid.text.trim().isNotEmpty && (payment==null || (payment*100).round() > (total*100).round())) {
+      setState(()=>error='المدفوع لازم يكون مبلغ صحيح بين صفر وإجمالي الشراء');
       return;
     }
     setState(() {
@@ -107,11 +128,10 @@ class _PurchaseSheetState extends State<PurchaseSheet> {
         '/api/stock/purchases',
         body: {
           'supplierId': supplierId,
+          'requestId': requestId,
           'invoiceNo': invoiceNo.text.trim(),
           'note': note.text.trim(),
-          'paid': paid.text.trim().isEmpty
-              ? null
-              : double.tryParse(asciiDigits(paid.text.trim())),
+          'paid': payment,
           'lines': [
             for (final line in lines)
               {
@@ -210,7 +230,7 @@ class _PurchaseSheetState extends State<PurchaseSheet> {
                                   labelText: 'الكمية',
                                 ),
                                 onChanged: (value) => setState(() {
-                                  line['qty'] = int.tryParse(value) ?? 0;
+                                  line['qty'] = int.tryParse(asciiDigits(value.trim())) ?? 0;
                                 }),
                               ),
                             ),
@@ -225,7 +245,7 @@ class _PurchaseSheetState extends State<PurchaseSheet> {
                                 ),
                                 onChanged: (value) => setState(() {
                                   line['unitCost'] =
-                                      double.tryParse(value) ?? 0;
+                                      parseMoneyInput(value,max:10000) ?? 0.0;
                                 }),
                               ),
                             ),
@@ -313,6 +333,7 @@ class ReturnSheet extends StatefulWidget {
 }
 
 class _ReturnSheetState extends State<ReturnSheet> {
+  final requestId = OfflineQueue().newRequestId();
   final qty = TextEditingController(text: '1');
   final amount = TextEditingController();
   final reason = TextEditingController();
@@ -328,8 +349,14 @@ class _ReturnSheetState extends State<ReturnSheet> {
   }
 
   Future<void> save() async {
-    final count = int.tryParse(qty.text.trim()) ?? 0;
-    if (count <= 0) {
+    if (busy) return;
+    final count = int.tryParse(asciiDigits(qty.text.trim())) ?? 0;
+    final refund = amount.text.trim().isEmpty ? 0.0 : parseMoneyInput(amount.text);
+    if(refund == null) {
+      setState(()=>error='اكتب مبلغ المرتجع بشكل صحيح');
+      return;
+    }
+    if (count <= 0 || count>100000) {
       setState(() => error = 'اكتب كمية صحيحة');
       return;
     }
@@ -343,7 +370,8 @@ class _ReturnSheetState extends State<ReturnSheet> {
         body: {
           'menuItemId': widget.item['id'],
           'qty': count,
-          'amount': double.tryParse(amount.text.trim()) ?? 0,
+          'amount': refund,
+          'requestId': requestId,
           'reason': reason.text.trim(),
         },
       );
@@ -488,7 +516,7 @@ class _StockTakeScreenState extends State<StockTakeScreen> {
     for (final row in items ?? const <Map<String, dynamic>>[]) {
       final id = (row['id'] as num).toInt();
       final system = (row['stock'] as num?)?.toInt() ?? 0;
-      final value = int.tryParse(counted[id]?.text.trim() ?? '');
+      final value = int.tryParse(asciiDigits(counted[id]?.text.trim() ?? ''));
       if (value != null && value != system) count++;
     }
     return count;
@@ -499,9 +527,13 @@ class _StockTakeScreenState extends State<StockTakeScreen> {
     for (final row in items ?? const <Map<String, dynamic>>[]) {
       final id = (row['id'] as num).toInt();
       final system = (row['stock'] as num?)?.toInt() ?? 0;
-      final value = int.tryParse(counted[id]?.text.trim() ?? '');
-      if (value == null || value == system) continue;
-      lines.add({'menuItemId': id, 'countedQty': value});
+      final value = int.tryParse(asciiDigits(counted[id]?.text.trim() ?? ''));
+      if(value==null || value<0 || value>1000000) {
+        setState(()=>error='راجع الكمية المعدودة لصنف ${row['name']}');
+        return;
+      }
+      if(value == system) continue;
+      lines.add({'menuItemId': id, 'countedQty': value, 'expectedQty': system});
     }
     if (lines.isEmpty) {
       setState(() => error = 'مفيش فرق في أي صنف، مش محتاج تسجل جرد');

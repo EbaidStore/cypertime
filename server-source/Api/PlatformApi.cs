@@ -11,7 +11,8 @@ public record StatusReq(string? Status);
 public record ExtendShopReq(int? Months, string? Plan, string? Billing, decimal? Price, string? Note);
 public record ExpiryReq(string? Date);
 public record OwnerPasswordReq(string? Password);
-public record CodeReq(int? ShopId, string? Plan, string? Tier, decimal? Price, string? Note, int? ValidDays);
+public record CodeReq(int? ShopId, string? Plan, string? Tier, decimal? Price, string? Note, int? ValidDays, bool? Paid = null);
+public record CodeRefundReq(bool? Refunded);
 public record PasswordReq(string? CurrentPassword, string? NewPassword);
 public record RedeemReq(string? Code);
 
@@ -32,7 +33,7 @@ public static class PlatformApi
             if (!ctx.IsPlatform()) return Forbid();
             var now = Clock.Now;
             var local = ShopClock.Local(now);
-            var monthStart = new DateTimeOffset(local.Year, local.Month, 1, 0, 0, 0, local.Offset).ToUnixTimeSeconds();
+            var monthStart = ShopClock.StartOfDay(local.ToString("yyyy-MM-01",System.Globalization.CultureInfo.InvariantCulture));
             var dayStart = ShopClock.StartOfDay(ShopClock.Day(now));
 
             var shops = await db.Shops.IgnoreQueryFilters().ToListAsync();
@@ -57,10 +58,10 @@ public static class PlatformApi
                 devices,
                 users,
                 invoices = invoices.Count,
-                tenantRevenue = Money.Egp(invoices.Sum(i => i.Total)),
-                subscriptionMonth = Money.Egp(payments.Where(p => p.CreatedAt >= monthStart).Sum(p => p.Amount)),
-                subscriptionToday = Money.Egp(payments.Where(p => p.CreatedAt >= dayStart).Sum(p => p.Amount)),
-                subscriptionTotal = Money.Egp(payments.Sum(p => p.Amount)),
+                tenantRevenue = Money.Egp(invoices.Sum(i => (long)i.Total)),
+                subscriptionMonth = Money.Egp(payments.Where(p => p.CreatedAt >= monthStart).Sum(p => (long)p.Amount)),
+                subscriptionToday = Money.Egp(payments.Where(p => p.CreatedAt >= dayStart).Sum(p => (long)p.Amount)),
+                subscriptionTotal = Money.Egp(payments.Sum(p => (long)p.Amount)),
                 salesMonth = payments.Count(p => p.CreatedAt >= monthStart),
                 codesUnused = codes.Count(c => c.UsedAt == null && c.RevokedAt == null && (c.ValidUntil == null || c.ValidUntil > now)),
                 codesUsed = codes.Count(c => c.UsedAt != null),
@@ -102,10 +103,10 @@ public static class PlatformApi
                     devices = devices.FirstOrDefault(x => x.Key == s.Id)?.Count ?? 0,
                     staff = staff.FirstOrDefault(x => x.Key == s.Id)?.Count ?? 0,
                     invoices = invoices.Count(i => i.ShopId == s.Id),
-                    revenue = Money.Egp(invoices.Where(i => i.ShopId == s.Id).Sum(i => i.Total)),
+                    revenue = Money.Egp(invoices.Where(i => i.ShopId == s.Id).Sum(i => (long)i.Total)),
                     ownerUsername = owner?.Username,
                     ownerActive = owner?.Active ?? false,
-                    paidTotal = Money.Egp(shopPayments.Sum(p => p.Amount)),
+                    paidTotal = Money.Egp(shopPayments.Sum(p => (long)p.Amount)),
                     lastPaymentAt = Clock.Iso(last?.CreatedAt)
                 };
             }));
@@ -118,9 +119,13 @@ public static class PlatformApi
                 return Results.Json(new { error = "اسم المحل مطلوب" }, statusCode: 400);
             if (string.IsNullOrWhiteSpace(req.Username) || string.IsNullOrWhiteSpace(req.Password))
                 return Results.Json(new { error = "محتاج اسم دخول وكلمة سر لصاحب المحل" }, statusCode: 400);
-            if (PasswordPolicy.Check(req.Password, req.Username) is string weak)
+            var username = req.Username.Trim().ToLowerInvariant();
+            if (username.Length > 64) return CustomerApi.Error("اسم المستخدم طويل جدًا");
+            if (PasswordPolicy.Check(req.Password, username) is string weak)
                 return Results.Json(new { error = weak }, statusCode: 400);
-            if (await db.Users.IgnoreQueryFilters().AnyAsync(u => u.Username == req.Username!.Trim()))
+            await using var tx = await db.Database.BeginTransactionAsync();
+            await LicenseTransactions.LockAsync(db);
+            if (await db.Users.IgnoreQueryFilters().AnyAsync(u => u.Username.ToLower() == username))
                 return Results.Json(new { error = "اسم الدخول مستخدم بالفعل" }, statusCode: 409);
 
             var now = Clock.Now;
@@ -128,6 +133,8 @@ public static class PlatformApi
             var billing = Plans.BillingOr(req.Billing, "monthly");
             var months = Math.Clamp(req.Months ?? 1, 1, 120);
             var days = tier == "trial" ? 14 : Plans.DaysFor(billing) * months;
+            if (req.Price is decimal amount && (amount < 0 || amount > 10000000m || decimal.Round(amount,2) != amount))
+                return CustomerApi.Error("راجع سعر الاشتراك");
             var price = req.Price is decimal p && p > 0 ? Money.ToPiastres(p) : 0;
 
             var shop = new Shop
@@ -150,15 +157,17 @@ public static class PlatformApi
             db.Users.Add(new User
             {
                 ShopId = shop.Id,
-                Username = req.Username!.Trim(),
+                Username = username,
                 FullName = shop.OwnerName,
                 Role = "owner",
                 Permissions = Perms.Join(Perms.All),
                 PasswordHash = PasswordHasher.Hash(req.Password!),
                 CreatedAt = now
             });
+            var shopCode = await AuthApi.AvailableShopCodeAsync(db);
             foreach (var (key, value) in new[]
             {
+                ("shopCode", shopCode), ("hourlyRate", "2500"), ("leaseSeconds", "300"),
                 ("shopName", shop.Name), ("defaultMinutes", "60"), ("powerAction", "none"),
                 ("autoLock", "true"), ("closeGame", "true")
             })
@@ -172,6 +181,7 @@ public static class PlatformApi
                 });
 
             await db.SaveChangesAsync();
+            await tx.CommitAsync();
             return Results.Json(new { ok = true, id = shop.Id, plan = shop.Plan, billing = shop.Billing, deviceLimit = shop.DeviceLimit, expiresAt = Clock.Iso(shop.ExpiresAt) });
         });
 
@@ -234,6 +244,8 @@ public static class PlatformApi
         g.MapPost("/shops/{id:int}/extend", async (int id, ExtendShopReq req, HttpContext ctx, AppDb db) =>
         {
             if (!ctx.IsPlatform()) return Forbid();
+            await using var tx=await db.Database.BeginTransactionAsync();
+            await LicenseTransactions.LockAsync(db);
             var shop = await db.Shops.IgnoreQueryFilters().FirstOrDefaultAsync(s => s.Id == id);
             if (shop == null) return Results.Json(new { error = "المحل مش موجود" }, statusCode: 404);
 
@@ -257,6 +269,8 @@ public static class PlatformApi
             shop.Status = "active";
             shop.ArchivedAt = null;
 
+            if (req.Price is decimal amount && (amount < 0 || amount > 10000000m || decimal.Round(amount,2) != amount))
+                return CustomerApi.Error("راجع سعر الاشتراك");
             var price = req.Price is decimal p && p > 0 ? Money.ToPiastres(p) : 0;
             if (price > 0)
                 db.SubscriptionPayments.Add(new SubscriptionPayment
@@ -266,6 +280,7 @@ public static class PlatformApi
                 });
 
             await db.SaveChangesAsync();
+            await tx.CommitAsync();
             return Results.Json(new
             {
                 ok = true, expiresAt = Clock.Iso(shop.ExpiresAt), previousExpiresAt = Clock.Iso(before),
@@ -298,8 +313,9 @@ public static class PlatformApi
                 return Results.Json(new { error = "النظام لازم يكون android أو windows" }, statusCode: 400);
             if (string.IsNullOrWhiteSpace(req.Version) || req.Build is not int b || b <= 0)
                 return Results.Json(new { error = "اكتب رقم النسخة ورقم البناء (build) أكبر من صفر" }, statusCode: 400);
-            if (string.IsNullOrWhiteSpace(req.Url) || !req.Url!.Trim().StartsWith("http"))
-                return Results.Json(new { error = "اكتب رابط تحميل صحيح يبدأ بـ http" }, statusCode: 400);
+            if (!Uri.TryCreate(req.Url?.Trim(),UriKind.Absolute,out var url) || url.Scheme!="https" || string.IsNullOrWhiteSpace(url.Host) || !string.IsNullOrEmpty(url.UserInfo))
+                return Results.Json(new { error = "اكتب رابط تحميل آمن HTTPS" }, statusCode: 400);
+            if(req.MinBuild is int min && (min<0 || min>b)) return CustomerApi.Error("الحد الأدنى للبناء لا يمكن أن يتجاوز الإصدار الجديد");
 
             async Task Set(string key, string val)
             {
@@ -323,12 +339,13 @@ public static class PlatformApi
             if (!ctx.IsPlatform()) return Forbid();
             var shop = await db.Shops.IgnoreQueryFilters().FirstOrDefaultAsync(s => s.Id == id);
             if (shop == null) return Results.Json(new { error = "المحل مش موجود" }, statusCode: 404);
-            if (!DateTime.TryParse(req.Date, out var date))
+            if (!DateOnly.TryParseExact(req.Date,"yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None,out var date) || date == DateOnly.MaxValue || date == DateOnly.MinValue)
                 return Results.Json(new { error = "اكتب التاريخ بالشكل 2026-12-31" }, statusCode: 400);
 
-            var day = ShopClock.DayOf(new DateTimeOffset(date.Date, ShopClock.Tz.GetUtcOffset(date.Date)));
+            var tomorrow = date.AddDays(1).ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture);
             var before = shop.ExpiresAt;
-            shop.ExpiresAt = ShopClock.StartOfDay(day) + 86399;
+            shop.ExpiresAt = ShopClock.StartOfDay(tomorrow) - 1;
             await db.SaveChangesAsync();
             return Results.Json(new { ok = true, expiresAt = Clock.Iso(shop.ExpiresAt), previousExpiresAt = Clock.Iso(before) });
         });
@@ -388,6 +405,7 @@ public static class PlatformApi
             var shops = await db.Shops.IgnoreQueryFilters().Select(s => new { s.Id, s.Name }).ToListAsync();
             var names = shops.ToDictionary(s => s.Id, s => s.Name);
 
+            var paidCodes=(await db.SubscriptionPayments.Where(p=>p.CodeId!=null && p.RefundedAt==null).Select(p=>p.CodeId!.Value).ToListAsync()).ToHashSet();
             string StateOf(ActivationCode c) =>
                 c.RevokedAt != null ? "revoked"
                 : c.UsedAt != null ? "used"
@@ -402,6 +420,7 @@ public static class PlatformApi
                 tier = c.Tier,
                 days = c.Days,
                 price = Money.Egp(c.Price),
+                paid = paidCodes.Contains(c.Id),
                 state = StateOf(c),
                 createdAt = Clock.Iso(c.CreatedAt),
                 validUntil = Clock.Iso(c.ValidUntil),
@@ -431,11 +450,15 @@ public static class PlatformApi
         g.MapPost("/codes", async (CodeReq req, HttpContext ctx, AppDb db) =>
         {
             if (!ctx.IsPlatform()) return Forbid();
+            await using var tx=await db.Database.BeginTransactionAsync();
+            await LicenseTransactions.LockAsync(db);
             var shop = await db.Shops.IgnoreQueryFilters().FirstOrDefaultAsync(s => s.Id == req.ShopId);
             if (shop == null) return Results.Json(new { error = "اختار المحل الأول" }, statusCode: 400);
             var billing = Plans.BillingOr(req.Plan, "monthly");
             var tier = Plans.Find(req.Tier)?.Id ?? shop.Plan;
-            var price = req.Price is decimal p && p > 0 ? Money.ToPiastres(p) : Plans.PriceFor(tier, billing);
+            if(req.Price is decimal amount && (amount<0 || amount>10000000 || decimal.Round(amount,2)!=amount)) return CustomerApi.Error("راجع سعر الاشتراك");
+            var price = req.Price is decimal p ? Money.ToPiastres(p) : Plans.PriceFor(tier,billing);
+            if (req.Paid == true && price == 0) return CustomerApi.Error("الكود المجاني لا يُسجل كمدفوع");
             var now = Clock.Now;
             var days = Plans.DaysFor(billing);
 
@@ -454,7 +477,7 @@ public static class PlatformApi
             db.ActivationCodes.Add(code);
             await db.SaveChangesAsync();
 
-            if (price > 0)
+            if (req.Paid==true && price > 0)
                 db.SubscriptionPayments.Add(new SubscriptionPayment
                 {
                     ShopId = shop.Id, Kind = "code", Amount = price, Tier = tier, Billing = billing,
@@ -462,20 +485,42 @@ public static class PlatformApi
                     Note = req.Note ?? "كود تفعيل"
                 });
             await db.SaveChangesAsync();
+            await tx.CommitAsync();
 
-            return Results.Json(new { ok = true, id = code.Id, code = code.Code, plan = code.Plan, tier = code.Tier, days = code.Days, price = Money.Egp(code.Price), shop = shop.Name, validUntil = Clock.Iso(code.ValidUntil) });
+            return Results.Json(new { ok = true, paid=req.Paid==true && price>0, id = code.Id, code = code.Code, plan = code.Plan, tier = code.Tier, days = code.Days, price = Money.Egp(code.Price), shop = shop.Name, validUntil = Clock.Iso(code.ValidUntil) });
         });
 
-        g.MapPost("/codes/{id:int}/revoke", async (int id, HttpContext ctx, AppDb db) =>
+        g.MapPost("/codes/{id:int}/payment", async (int id,HttpContext ctx,AppDb db) =>
+        {
+            if(!ctx.IsPlatform()) return Forbid();
+            await using var tx=await db.Database.BeginTransactionAsync();
+            await LicenseTransactions.LockAsync(db);
+            var code=await db.ActivationCodes.FirstOrDefaultAsync(c=>c.Id==id);
+            if(code==null || code.RevokedAt!=null || code.Price<=0) return CustomerApi.Error("الكود لا يقبل تحصيل",409);
+            if(!await db.SubscriptionPayments.AnyAsync(p=>p.CodeId==id && p.RefundedAt==null))
+            {
+                db.SubscriptionPayments.Add(new SubscriptionPayment {ShopId=code.ShopId,CodeId=id,Kind="code",Amount=code.Price,
+                    Tier=code.Tier,Billing=code.Plan,Days=code.Days,CreatedAt=Clock.Now,CreatedBy=ctx.Current().Username,Note="تحصيل مؤكد"});
+                await db.SaveChangesAsync();
+            }
+            await tx.CommitAsync();
+            return Results.Json(new {ok=true});
+        });
+
+        g.MapPost("/codes/{id:int}/revoke", async (int id, CodeRefundReq req, HttpContext ctx, AppDb db) =>
         {
             if (!ctx.IsPlatform()) return Forbid();
+            await using var tx=await db.Database.BeginTransactionAsync();
+            await LicenseTransactions.LockAsync(db);
             var code = await db.ActivationCodes.FirstOrDefaultAsync(c => c.Id == id);
             if (code == null) return Results.Json(new { error = "الكود مش موجود" }, statusCode: 404);
             if (code.UsedAt != null) return Results.Json(new { error = "الكود مستخدم، مينفعش يتلغي" }, statusCode: 409);
-            code.RevokedAt = Clock.Now;
             var payment = await db.SubscriptionPayments.FirstOrDefaultAsync(p => p.CodeId == code.Id && p.RefundedAt == null);
+            if(payment!=null && req.Refunded!=true) return CustomerApi.Error("الكود مدفوع؛ أكّد رد المبلغ الفعلي قبل الإلغاء",409);
+            code.RevokedAt ??= Clock.Now;
             if (payment != null) payment.RefundedAt = Clock.Now;
             await db.SaveChangesAsync();
+            await tx.CommitAsync();
             return Results.Json(new { ok = true });
         });
 
@@ -488,7 +533,7 @@ public static class PlatformApi
                 return Results.Json(new { error = "الشهر مش مفهوم" }, statusCode: 400);
             var offset = ShopClock.Tz.GetUtcOffset(first);
             var start = new DateTimeOffset(first.Date, offset).ToUnixTimeSeconds();
-            var end = new DateTimeOffset(first.Date.AddMonths(1), offset).ToUnixTimeSeconds();
+            var end = new DateTimeOffset(first.Date.AddMonths(1), ShopClock.Tz.GetUtcOffset(first.Date.AddMonths(1))).ToUnixTimeSeconds();
 
             var all = await db.SubscriptionPayments.ToListAsync();
             var shops = await db.Shops.IgnoreQueryFilters().Select(s => new { s.Id, s.Name }).ToListAsync();
@@ -519,10 +564,10 @@ public static class PlatformApi
                     by = p.CreatedBy,
                     refunded = p.RefundedAt != null
                 }),
-                monthTotal = Money.Egp(live.Where(p => p.CreatedAt >= start && p.CreatedAt < end).Sum(p => p.Amount)),
+                monthTotal = Money.Egp(live.Where(p => p.CreatedAt >= start && p.CreatedAt < end).Sum(p => (long)p.Amount)),
                 monthCount = live.Count(p => p.CreatedAt >= start && p.CreatedAt < end),
-                allTotal = Money.Egp(live.Sum(p => p.Amount)),
-                refundedMonth = Money.Egp(all.Where(p => p.RefundedAt != null && p.CreatedAt >= start && p.CreatedAt < end).Sum(p => p.Amount))
+                allTotal = Money.Egp(live.Sum(p => (long)p.Amount)),
+                refundedMonth = Money.Egp(all.Where(p => p.RefundedAt != null && p.CreatedAt >= start && p.CreatedAt < end).Sum(p => (long)p.Amount))
             });
         });
 
@@ -539,6 +584,8 @@ public static class PlatformApi
                 var st = license.Current();
                 return Results.Json(new { ok = true, plan = st.License?.Plan, expiresAt = Clock.Iso(st.License?.ExpiresAt), days = st.DaysLeft });
             }
+            await using var tx=await db.Database.BeginTransactionAsync();
+            await LicenseTransactions.LockAsync(db);
             var raw = (req.Code ?? "").Trim().ToUpperInvariant().Replace(" ", "");
             if (raw.Length < 8) return Results.Json(new { error = "الكود مش صحيح" }, statusCode: 400);
             var code = await db.ActivationCodes.FirstOrDefaultAsync(c => c.Code == raw);
@@ -551,15 +598,12 @@ public static class PlatformApi
             var shop = await db.Shops.IgnoreQueryFilters().FirstOrDefaultAsync(s => s.Id == code.ShopId);
             if (shop == null) return Results.Json(new { error = "المحل مش موجود" }, statusCode: 404);
 
-            var baseline = Math.Max(shop.ExpiresAt, Clock.Now);
-            shop.ExpiresAt = baseline + code.Days * 86400L;
-            shop.Plan = string.IsNullOrWhiteSpace(code.Tier) ? shop.Plan : code.Tier;
-            shop.DeviceLimit = Math.Max(shop.DeviceLimit, Plans.DeviceLimitFor(shop.Plan));
-            shop.Billing = code.Plan == "yearly" ? "yearly" : shop.Billing;
-            shop.Status = "active";
-            shop.ArchivedAt = null;
-            code.UsedAt = Clock.Now;
+            var tier=Plans.TierOr(code.Tier,shop.Plan);
+            var used=await db.Devices.IgnoreQueryFilters().CountAsync(d=>d.ShopId==shop.Id && d.Active);
+            if(used>Plans.DeviceLimitFor(tier)) return CustomerApi.Error("عدد الأجهزة أكبر من حد الباقة الجديدة",409);
+            LicenseTransactions.ApplyCode(shop,code,Clock.Now);
             await db.SaveChangesAsync();
+            await tx.CommitAsync();
             return Results.Json(new
             {
                 ok = true, shop = shop.Name, plan = shop.Plan, billing = shop.Billing,

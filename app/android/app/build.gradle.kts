@@ -4,6 +4,8 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val releaseKeyPath = System.getenv("CT_ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+
 android {
     namespace = "app.cybertime.shop"
     compileSdk = flutter.compileSdkVersion
@@ -36,11 +38,20 @@ android {
         }
     }
 
+    signingConfigs {
+        if (releaseKeyPath != null) {
+            create("cybertimeRelease") {
+                storeFile = file(releaseKeyPath)
+                storePassword = requireNotNull(System.getenv("CT_ANDROID_KEYSTORE_PASSWORD"))
+                keyAlias = requireNotNull(System.getenv("CT_ANDROID_KEY_ALIAS"))
+                keyPassword = requireNotNull(System.getenv("CT_ANDROID_KEY_PASSWORD"))
+            }
+        }
+    }
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // Debug-signed builds are for testing only; never distribute them as production.
+            signingConfig = signingConfigs.getByName(if (releaseKeyPath != null) "cybertimeRelease" else "debug")
         }
     }
 }

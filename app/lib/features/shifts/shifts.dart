@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/api.dart';
+import '../../core/offline_queue.dart';
 
 typedef RowData = Map<String, dynamic>;
 List<RowData> _rows(Object? v) => ((v as List?) ?? []).cast<RowData>();
@@ -152,6 +153,7 @@ class _DetailsState extends State<_Details> {
     data = load();
   });
   Future<void> expense() async {
+    final requestId=OfflineQueue().newRequestId();
     final ok = await _form(
       context,
       'سجّل مصروف',
@@ -163,7 +165,7 @@ class _DetailsState extends State<_Details> {
           throw const ApiError(400, 'اكتب المبلغ والسبب.');
         await widget.api.request(
           '$path/expenses',
-          body: {'amount': n, 'description': entries[1]},
+          body: {'amount': n, 'description': entries[1], 'requestId': requestId},
         );
       },
     );
@@ -244,9 +246,7 @@ class _DetailsState extends State<_Details> {
         final s = state.data!;
         final closed = s['closedAt'] != null;
         final counts = _rows(s['counts']);
-        final configured =
-            counts.any((x) => x['kind'] == 'controller') &&
-            counts.any((x) => x['kind'] == 'fridge');
+        final configured = counts.isNotEmpty;
         return ListView(
           padding: const EdgeInsets.all(12),
           children: [
@@ -281,14 +281,14 @@ class _DetailsState extends State<_Details> {
                     child: const Text('سجّل مصروف'),
                   ),
                   FilledButton(
-                    onPressed: configured ? () => close(s, counts) : null,
+                    onPressed: () => close(s, counts),
                     child: const Text('إقفال وتسليم'),
                   ),
                 ],
               ),
             if (!closed && !configured)
               const Text(
-                'اطلب من صاحب المحل يحدد الدرعات ومشروبات التلاجة في إعدادات جرد الإقفال.',
+                'لا توجد بنود جرد معدّة؛ سيتم إقفال الوردية وتسوية النقدية فقط.',
               ),
             const SizedBox(height: 12),
             Text('جرد الإقفال', style: Theme.of(context).textTheme.titleMedium),

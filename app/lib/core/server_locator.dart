@@ -8,8 +8,7 @@ class ServerLocator {
   ServerLocator(this.storage);
   final FlutterSecureStorage storage;
 
-  /// Order: build-time override (tests/kiosk) -> the page origin on the web (the server serves the app)
-  /// -> the last server that worked on this device -> a LAN broadcast from the shop server.
+  /// Page origin on the web; last authenticated origin, then configured default, on native.
   Future<String?> find({Duration listen = const Duration(seconds: 6)}) async {
     if (kIsWeb) {
       // On the web the app is served BY the server, so the page origin is the server.
@@ -19,17 +18,13 @@ class ServerLocator {
       }
       return defaultServer.isNotEmpty ? defaultServer : null;
     }
-    // Prefer the shop's OWN server on the same Wi-Fi: it does the full job locally — device control,
-    // the bill on the console screen, invoices, revenue and shifts — with no internet needed. Only if
-    // no local server is found do we fall back to the built-in cloud server, then the last one used.
-    final lan = await listenForBeacon(
-        listen > const Duration(seconds: 3) ? const Duration(seconds: 3) : listen);
-    if (lan != null) return lan;
-    if (defaultServer.isNotEmpty) return defaultServer;
+    // Reuse the last authenticated server, never an untrusted discovery announcement.
     try {
       final saved = await storage.read(key: serverStorageKey);
       if (saved != null && saved.isNotEmpty) return saved;
     } catch (_) {}
+    if (defaultServer.isNotEmpty) return defaultServer;
+    // UDP beacons are not authenticated. Never silently send login credentials to one.
     return null;
   }
 

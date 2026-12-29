@@ -3,7 +3,11 @@
 ; وفي آخر خطوة بتشغّل "ربط الأجهزة" التلقائي. بتتبني على GitHub Actions (ويندوز).
 ; بتتوقّع إن مجلدات البناء موجودة: app-release\ (تطبيق Flutter ويندوز) و server\ (خادم .NET منشور) و payloads\.
 #define AppName "CyberTime"
+<<<<<<< Updated upstream
 #define AppVersion "1.7.1"
+=======
+#define AppVersion "1.8.1"
+>>>>>>> Stashed changes
 #define AppExe "CyberTime.exe"
 #define SvcName "CyberTime"
 
@@ -31,7 +35,6 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "إنشاء اختصار على سطح المكتب"; Flags: checkedonce
 Name: "installservice"; Description: "تثبيت خادم CyberTime كخدمة ويندوز تشتغل تلقائيًا"; Flags: checkedonce
-Name: "autolink"; Description: "تشغيل ربط الأجهزة تلقائيًا بعد التثبيت"; Flags: checkedonce
 
 [Files]
 ; تطبيق الكاشير (Flutter Windows)
@@ -47,8 +50,8 @@ Source: "scripts\ps-diagnostics.ps1"; DestDir: "{app}\server"; Flags: ignorevers
 
 [Dirs]
 ; مجلد البيانات المحلي (قاعدة SQLite + النسخ الاحتياطي)
-Name: "{commonappdata}\CyberTime"; Permissions: users-modify
-Name: "{commonappdata}\CyberTime\backups"; Permissions: users-modify
+Name: "{commonappdata}\CyberTime"
+Name: "{commonappdata}\CyberTime\backups"
 
 [Icons]
 Name: "{group}\CyberTime"; Filename: "{app}\{#AppExe}"
@@ -60,8 +63,7 @@ Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""CyberTime S
 ; 2) تثبيت الخادم كخدمة ويندوز (watchdog + تشغيل تلقائي)
 Filename: "powershell.exe"; Parameters: "-ExecutionPolicy Bypass -File ""{app}\server\install-service.ps1"" -ExePath ""{app}\server\CyberCafe.Api.exe"" -DataDir ""{commonappdata}\CyberTime"""; Flags: runhidden waituntilterminated; StatusMsg: "تثبيت خدمة CyberTime..."; Tasks: installservice
 ; 3) تشغيل التطبيق + ربط الأجهزة تلقائيًا
-Filename: "{app}\{#AppExe}"; Parameters: "--first-run-link"; Description: "تشغيل CyberTime وربط الأجهزة"; Flags: nowait postinstall skipifsilent; Tasks: autolink
-Filename: "{app}\{#AppExe}"; Description: "تشغيل CyberTime"; Flags: nowait postinstall skipifsilent; Tasks: not autolink
+Filename: "{app}\{#AppExe}"; Description: "تشغيل CyberTime"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 ; وقف وإزالة الخدمة عند إلغاء التثبيت

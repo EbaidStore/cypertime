@@ -18,6 +18,8 @@ public static class DevicesApi
 
     private static bool ValidRate(decimal? value, bool optional = false) =>
         value is not decimal v || (v >= (optional ? 0m : 0.01m) && v <= 10000m && decimal.Round(v, 2) == v);
+    private static bool ValidTiers(decimal single, decimal? dbl, decimal? multi) =>
+        (dbl is null or 0 || dbl >= single) && (multi is null or 0 || multi >= (dbl is > 0 ? dbl.Value : single));
     private static async Task<bool> ReserveName(AppDb db, string name, int except = 0)
     {
         if (await db.Devices.AnyAsync(x => x.Id != except && x.Active && x.Name == name)) return false;
@@ -91,6 +93,7 @@ public static class DevicesApi
                 return CustomerApi.Error("راجع الأسعار والمدة الافتراضية");
             await using var tx = await db.Database.BeginTransactionAsync();
             await ShiftApi.LockAsync(db);
+            if(!ValidTiers(req.HourlyRate??25m,req.DoubleRate,req.MultiRate)) return CustomerApi.Error("سعر المالتي والزوجي لازم يكون زي السنجل أو أعلى");
             var name = req.Name.Trim();
             if (!await ReserveName(db, name))
                 return Results.Json(new { error = "فيه جهاز بنفس الاسم" }, statusCode: 409);
@@ -129,8 +132,10 @@ public static class DevicesApi
             if (d == null || !d.Active) return NotFound();
             if (!ValidRate(req.HourlyRate) || !ValidRate(req.DoubleRate, true) || !ValidRate(req.MultiRate, true) || req.DefaultMinutes is < 1 or > 600)
                 return CustomerApi.Error("راجع الأسعار والمدة الافتراضية");
+            if(!ValidTiers(req.HourlyRate??Money.Egp(d.HourlyRate),req.DoubleRate??(d.DoubleRate is int dr?Money.Egp(dr):null),req.MultiRate??(d.MultiRate is int mr?Money.Egp(mr):null))) return CustomerApi.Error("راجع ترتيب أسعار اللعب");
+            if(req.Active==true && !d.Active) return CustomerApi.Error("أضف الجهاز من شاشة الأجهزة");
             bool hasOpen = await db.Sessions.AnyAsync(x => x.DeviceId == id && (x.State == "running" || x.State == "paused" || x.State == "ended"));
-            if (hasOpen && ((req.Type != null && req.Type != d.Type) || req.Ip != null || req.Port != null || req.Token != null || (req.IsVirtual is bool virtualValue && virtualValue != d.IsVirtual) || req.Active == false))
+            if (hasOpen && ((req.Type != null && req.Type != d.Type) || (req.Ip != null && req.Ip.Trim()!=d.Ip) || (req.Port != null && req.Port!=d.Port) || (req.Token != null && req.Token.Trim()!=d.Token) || (req.IsVirtual is bool virtualValue && virtualValue != d.IsVirtual) || req.Active == false))
                 return CustomerApi.Error("حصّل الجلسة أولاً قبل تغيير نوع الجهاز أو الربط", 409);
             if (req.Name != null)
             {
@@ -147,6 +152,7 @@ public static class DevicesApi
             if (req.MultiRate is decimal multi) d.MultiRate = multi > 0 ? Money.ToPiastres(multi) : null;
             if (req.DefaultMinutes is int dm && dm > 0) d.DefaultMinutes = dm;
             if (req.IsVirtual is bool v) d.IsVirtual = v;
+            if(req.Active==false && await db.Bookings.AnyAsync(x=>x.DeviceId==id && x.State=="reserved" && x.EndAt>Clock.Now)) return CustomerApi.Error("راجع الحجوزات القادمة قبل تعطيل الجهاز",409);
             if (req.Active is bool a) d.Active = a;
             if (req.Notes != null) d.Notes = req.Notes;
             if (req.Token != null)
@@ -163,13 +169,17 @@ public static class DevicesApi
         app.MapDelete("/api/devices/{id:int}", async (int id, HttpContext ctx, AppDb db) =>
         {
             if (!ctx.Can(Services.Perms.Devices)) return Forbid();
+            await using var tx=await db.Database.BeginTransactionAsync();
+            await ShiftApi.LockAsync(db);
             var d = await db.Devices.FindAsync(id);
             if (d == null) return NotFound();
             var open = await db.Sessions.AnyAsync(s => s.DeviceId == id &&
                 (s.State == "running" || s.State == "paused" || s.State == "ended"));
             if (open) return Results.Json(new { error = "فيه جلسة مفتوحة على الجهاز، اقفلها الأول" }, statusCode: 409);
+            if(await db.Bookings.AnyAsync(x=>x.DeviceId==id && x.State=="reserved" && x.EndAt>Clock.Now)) return CustomerApi.Error("راجع الحجوزات القادمة قبل حذف الجهاز",409);
             d.Active = false;
             await db.SaveChangesAsync();
+            await tx.CommitAsync();
             return Results.Json(new { ok = true });
         });
 
@@ -289,12 +299,15 @@ public static class DevicesApi
         app.MapPost("/api/devices/{id:int}/unpair", async (int id, HttpContext ctx, AppDb db) =>
         {
             if (!ctx.Can(Services.Perms.Devices)) return Forbid();
+            await using var tx=await db.Database.BeginTransactionAsync();
+            await ShiftApi.LockAsync(db);
             var d = await db.Devices.FindAsync(id);
             if (d == null) return NotFound();
             d.PairedAt = null;
             d.Token = null;
             d.TokenHint = null;
             await db.SaveChangesAsync();
+            await tx.CommitAsync();
             return Results.Json(new { ok = true });
         });
 

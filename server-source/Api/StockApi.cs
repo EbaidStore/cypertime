@@ -6,9 +6,9 @@ namespace CyberCafe.Api.Api;
 public record SupplierReq(string? Name, string? Phone, string? Notes, bool? Active);
 public record PurchaseLineReq(int? MenuItemId, int? Qty, decimal? UnitCost);
 public record PurchaseReq(int? SupplierId, string? SupplierName, string? InvoiceNo, string? Note, decimal? Paid,
-    List<PurchaseLineReq>? Lines);
-public record ReturnReq(int? MenuItemId, int? Qty, decimal? Amount, string? Reason);
-public record StockTakeLineReq(int? MenuItemId, int? CountedQty);
+    List<PurchaseLineReq>? Lines, string? RequestId = null);
+public record ReturnReq(int? MenuItemId, int? Qty, decimal? Amount, string? Reason, string? RequestId = null);
+public record StockTakeLineReq(int? MenuItemId, int? CountedQty, int? ExpectedQty = null);
 public record StockTakeReq(string? Note, List<StockTakeLineReq>? Lines);
 
 /// <summary>
@@ -98,9 +98,12 @@ public static class StockApi
             await using var tx = await db.Database.BeginTransactionAsync();
             await ShiftApi.LockAsync(db);
             if (!ctx.Can(Perms.Stock)) return Forbid();
-            var lines = (req.Lines ?? new List<PurchaseLineReq>())
-                .Where(l => l.MenuItemId is > 0 && l.Qty is > 0)
-                .ToList();
+            var lines=req.Lines??new List<PurchaseLineReq>();
+            if(lines.Any(l=>l.MenuItemId is not >0 || l.Qty is not (>=1 and <=100000) || l.UnitCost is not decimal cost || cost<0 || cost>10000 || decimal.Round(cost,2)!=cost))
+                return CustomerApi.Error("راجع كميات وتكلفة المشتريات");
+            if(req.RequestId!=null && !Guid.TryParse(req.RequestId,out _)) return CustomerApi.Error("معرّف الطلب غير صالح");
+            if(await Idem.SeenAsync(db,req.RequestId,Idem.ForRequest("purchase",req with {RequestId=null}))) return Results.Json(new {ok=true,replayed=true});
+            if(lines.Sum(l=>(decimal)l.Qty!.Value*l.UnitCost!.Value)>10000000m) return CustomerApi.Error("إجمالي الشراء يتجاوز الحد المسموح");
             if (lines.Count == 0)
                 return Results.Json(new { error = "ضيف صنف واحد على الأقل بكمية" }, statusCode: 400);
 
@@ -140,7 +143,12 @@ public static class StockApi
                 });
                 purchase.Total += unitCost * qty;
             }
-            purchase.Paid = req.Paid is decimal p && p >= 0 ? Math.Min(Money.ToPiastres(p), purchase.Total) : purchase.Total;
+            if(req.Paid is decimal paid && (paid<0 || paid>Money.Egp(purchase.Total) || decimal.Round(paid,2)!=paid))
+                return CustomerApi.Error("المدفوع لازم يكون بين صفر وإجمالي الشراء");
+            purchase.Paid = req.Paid is decimal p ? Money.ToPiastres(p) : purchase.Total;
+            foreach(var group in purchase.Lines.GroupBy(l=>l.MenuItemId))
+                if((long)items.First(m=>m.Id==group.Key).Stock+group.Sum(l=>(long)l.Qty)>1000000)
+                    return CustomerApi.Error("الكمية هتتجاوز الحد الأقصى للمخزون");
 
             db.Purchases.Add(purchase);
             await db.SaveChangesAsync();
@@ -173,8 +181,13 @@ public static class StockApi
             await using var tx = await db.Database.BeginTransactionAsync();
             await ShiftApi.LockAsync(db);
             if (!ctx.Can(Perms.Stock)) return Forbid();
-            if (req.MenuItemId is not > 0 || req.Qty is not > 0)
+            if (req.MenuItemId is not > 0 || req.Qty is not (>=1 and <=100000))
                 return Results.Json(new { error = "اختار الصنف والكمية" }, statusCode: 400);
+            if (req.Amount is decimal amountValue && (amountValue < 0 || amountValue > 10000000m || decimal.Round(amountValue,2) != amountValue))
+                return CustomerApi.Error("راجع مبلغ المرتجع");
+            if(req.RequestId!=null && !Guid.TryParse(req.RequestId,out _)) return CustomerApi.Error("معرّف المرتجع غير صالح");
+            if(await Idem.SeenAsync(db,req.RequestId,Idem.ForRequest("return",req with {RequestId=null})))
+                return Results.Json(new {ok=true,replayed=true});
             var item = await db.MenuItems.FirstOrDefaultAsync(m => m.Id == req.MenuItemId);
             if (item == null) return Results.Json(new { error = "الصنف مش موجود" }, statusCode: 404);
             var qty = Math.Clamp(req.Qty!.Value, 1, 100000);
@@ -217,9 +230,11 @@ public static class StockApi
             await using var tx = await db.Database.BeginTransactionAsync();
             await ShiftApi.LockAsync(db);
             if (!ctx.Can(Perms.Stock)) return Forbid();
-            var lines = (req.Lines ?? new List<StockTakeLineReq>())
-                .Where(l => l.MenuItemId is > 0 && l.CountedQty is >= 0)
-                .ToList();
+            var lines = req.Lines ?? new List<StockTakeLineReq>();
+            if(lines.Any(l => l.MenuItemId is not > 0 || l.CountedQty is not (>=0 and <=1000000) || l.ExpectedQty is not (>=0 and <=1000000)))
+                return CustomerApi.Error("راجع أعداد الجرد أو حدّث نسخة التطبيق");
+            if(lines.Select(l=>l.MenuItemId).Distinct().Count()!=lines.Count)
+                return CustomerApi.Error("لا تكرر الصنف في حركة الجرد");
             if (lines.Count == 0)
                 return Results.Json(new { error = "املا عدد واحد على الأقل" }, statusCode: 400);
 
@@ -228,6 +243,8 @@ public static class StockApi
             if (items.Count != ids.Count)
                 return Results.Json(new { error = "فيه صنف مش موجود في المنيو" }, statusCode: 400);
 
+            if(lines.Any(l => items.First(m=>m.Id==l.MenuItemId).Stock!=l.ExpectedQty))
+                return CustomerApi.Error("المخزون اتغير أثناء العد. اقفل شاشة الجرد وافتحها تاني وراجع الكميات",409);
             var now = Clock.Now;
             var take = new StockTake
             {

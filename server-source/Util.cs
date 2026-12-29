@@ -2,7 +2,7 @@ namespace CyberCafe.Api;
 
 public static class Money
 {
-    public static decimal Egp(int piastres) => piastres / 100m;
+    public static decimal Egp(long piastres) => piastres / 100m;
     public static int ToPiastres(decimal egp) => (int)Math.Round(egp * 100m, MidpointRounding.AwayFromZero);
     public static string Label(int piastres) => (piastres / 100m).ToString("0.00");
 }
@@ -28,7 +28,7 @@ public static class SessionCalc
 
     public static int? TierRate(Device d, string? label) => label switch
     {
-        null or "" or "عادي" or "سينجل" => d.HourlyRate,
+        null or "" or "عادي" or "سينجل" or "سنجل" => d.HourlyRate,
         "زوجي" => d.DoubleRate,
         "مالتي" => d.MultiRate,
         _ => null
@@ -55,7 +55,13 @@ public static class SessionCalc
         s.Rate = rate; s.PlayLabel = label;
     }
 
-    public static int ItemsTotal(Session s) => s.Items.Sum(i => i.UnitPrice * i.Qty);
+    // Reserve capacity for time charges when adding drinks or merging bills.
+    public const long MaxItemPiastres = 1_000_000_000L;
+    private static long ItemsLong(Session s) => s.Items.Sum(i => (long)i.UnitPrice * i.Qty);
+    public static bool CanAddItems(Session s, int unit, int qty) =>
+        unit > 0 && qty > 0 && ItemsLong(s) + (long)unit * qty <= MaxItemPiastres;
+    public static bool CanMergeItems(Session a, Session b) => ItemsLong(a) + ItemsLong(b) <= MaxItemPiastres;
+    public static int ItemsTotal(Session s) => checked((int)ItemsLong(s));
 
     public static bool IsOpen(Session s) => s.State is "running" or "paused" or "ended";
 }

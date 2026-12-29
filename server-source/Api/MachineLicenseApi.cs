@@ -18,6 +18,9 @@ public static class LicenseSchema
         {
             await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"Shops\" ADD COLUMN IF NOT EXISTS \"MachineId\" text NULL");
             await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"Shops\" ADD COLUMN IF NOT EXISTS \"MachineBoundAt\" bigint NULL");
+            await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"Shops\" ADD COLUMN IF NOT EXISTS \"TrialMachineId\" text NULL");
+            await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"ActivationCodes\" ADD COLUMN IF NOT EXISTS \"UsedMachineId\" text NULL");
+            await db.Database.ExecuteSqlRawAsync("UPDATE \"Shops\" SET \"TrialMachineId\"=\"MachineId\" WHERE \"TrialMachineId\" IS NULL AND \"Plan\"='trial'");
             return;
         }
         await using var tx = await db.Database.BeginTransactionAsync();
@@ -27,6 +30,11 @@ public static class LicenseSchema
         using (var r = await cmd.ExecuteReaderAsync()) { while (await r.ReadAsync()) cols.Add(r.GetString(1)); }
         if (!cols.Contains("MachineId")) await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"Shops\" ADD COLUMN \"MachineId\" TEXT NULL");
         if (!cols.Contains("MachineBoundAt")) await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"Shops\" ADD COLUMN \"MachineBoundAt\" INTEGER NULL");
+        if (!cols.Contains("TrialMachineId")) await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"Shops\" ADD COLUMN \"TrialMachineId\" TEXT NULL");
+        cmd.CommandText="PRAGMA table_info(\"ActivationCodes\")"; cols.Clear();
+        using(var r=await cmd.ExecuteReaderAsync()) { while(await r.ReadAsync()) cols.Add(r.GetString(1)); }
+        if(!cols.Contains("UsedMachineId")) await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"ActivationCodes\" ADD COLUMN \"UsedMachineId\" TEXT NULL");
+        await db.Database.ExecuteSqlRawAsync("UPDATE \"Shops\" SET \"TrialMachineId\"=\"MachineId\" WHERE \"TrialMachineId\" IS NULL AND \"Plan\"='trial'");
         await tx.CommitAsync();
     }
 }
@@ -58,50 +66,59 @@ public static class MachineLicenseApi
             var raw = (req.Code ?? "").Trim().ToUpperInvariant().Replace(" ", "");
             var now = Clock.Now;
 
+            await using var tx = await db.Database.BeginTransactionAsync();
+            await LicenseTransactions.LockAsync(db);
             if (raw == "TRIAL")
             {
                 // One free trial per computer, ever: re-running it returns the same (possibly expired) license.
-                var existing = await db.Shops.IgnoreQueryFilters().FirstOrDefaultAsync(s => s.MachineId == machine);
+                var existing = await db.Shops.IgnoreQueryFilters().FirstOrDefaultAsync(s => s.MachineId == machine && s.Status!="archived");
                 if (existing != null) return Results.Json(Issue(existing, machine));
+                if(await db.Shops.IgnoreQueryFilters().AnyAsync(s=>s.TrialMachineId==machine)) return Error("التجربة المجانية استُخدمت على الكمبيوتر ده قبل كده",409);
                 var name = string.IsNullOrWhiteSpace(req.ShopName) ? "محل جديد" : req.ShopName!.Trim()[..Math.Min(80, req.ShopName!.Trim().Length)];
                 var shop = new Shop
                 {
                     Name = name, OwnerName = name, Plan = "trial", Status = "active", CreatedAt = now,
-                    ExpiresAt = now + LicenseRules.TrialDays * 86400L, DeviceLimit = 10,
+                    ExpiresAt = now + LicenseRules.TrialDays * 86400L, DeviceLimit = Plans.DeviceLimitFor("trial"),
+                    TrialMachineId=machine,
                     LicenseKey = "TRIAL-" + PlatformApi.NewKey(), MachineId = machine, MachineBoundAt = now
                 };
                 db.Shops.Add(shop);
                 await db.SaveChangesAsync();
-                return Results.Json(Issue(shop, machine));
+                var issued=Issue(shop,machine);
+                await tx.CommitAsync();
+                return Results.Json(issued);
             }
 
             if (raw.Length < 8) return Error("الكود مش صحيح", 400);
-            await using var tx = await db.Database.BeginTransactionAsync();
             var code = await db.ActivationCodes.FirstOrDefaultAsync(c => c.Code == raw);
             if (code == null) return Error("الكود مش موجود", 404);
             if (code.RevokedAt != null) return Error("الكود ده ملغي", 409);
-            if (code.UsedAt != null) return Error("الكود ده مستخدم قبل كده", 409);
-            if (code.ValidUntil != null && code.ValidUntil < now) return Error("الكود ده انتهت صلاحيته، خد كود جديد", 409);
             var target = await db.Shops.IgnoreQueryFilters().FirstOrDefaultAsync(s => s.Id == code.ShopId);
             if (target == null) return Error("المحل مش موجود", 404);
+            if(code.UsedAt!=null)
+                return code.UsedMachineId==machine && target.MachineId==machine
+                    ? Results.Json(Issue(target,machine)) : Error("الكود ده مستخدم قبل كده",409);
+            if(code.ValidUntil is long until && until<=now) return Error("صلاحية الكود انتهت",409);
+            var tier=Plans.TierOr(code.Tier,target.Plan);
+            var used=await db.Devices.IgnoreQueryFilters().CountAsync(d=>d.ShopId==target.Id && d.Active);
+            if(used>Plans.DeviceLimitFor(tier)) return Error("عدد الأجهزة أكبر من حد الباقة الجديدة",409);
             if (target.MachineId != null && target.MachineId != machine)
                 return Error("المحل ده متفعّل على كمبيوتر تاني. لو غيّرت الكمبيوتر كلم الدعم لنقل الرخصة.", 409);
 
             // A computer that used the free trial moves onto the paid shop (keeps its trial days on top).
             var trial = await db.Shops.IgnoreQueryFilters().FirstOrDefaultAsync(s => s.MachineId == machine && s.Id != target.Id);
-            if (trial != null && trial.Plan == "trial") { trial.MachineId = null; trial.Status = "archived"; trial.ArchivedAt = now; }
+            if (trial != null && trial.Plan == "trial") { trial.TrialMachineId ??= machine; trial.MachineId = null; trial.Status = "archived"; trial.ArchivedAt = now; }
             else if (trial != null) return Error("الكمبيوتر ده متفعّل لمحل تاني. كلم الدعم.", 409);
 
-            target.ExpiresAt = Math.Max(target.ExpiresAt, now) + code.Days * 86400L;
-            target.Plan = string.IsNullOrWhiteSpace(code.Tier) ? target.Plan : code.Tier;
-            target.DeviceLimit = Math.Max(target.DeviceLimit, Plans.DeviceLimitFor(target.Plan));
-            target.Billing = code.Plan == "yearly" ? "yearly" : target.Billing;
-            target.Status = "active"; target.ArchivedAt = null;
-            target.MachineId = machine; target.MachineBoundAt ??= now;
-            code.UsedAt = now;
+            if(trial is {Plan:"trial"} && trial.ExpiresAt>now)
+                target.ExpiresAt=Math.Max(target.ExpiresAt,now)+(trial.ExpiresAt-now);
+            LicenseTransactions.ApplyCode(target,code,now);
+            target.MachineId=machine; target.MachineBoundAt??=now;
+            code.UsedMachineId=machine;
+            var signed=Issue(target,machine);
             await db.SaveChangesAsync();
             await tx.CommitAsync();
-            return Results.Json(Issue(target, machine));
+            return Results.Json(signed);
         });
 
         app.MapPost("/api/license/machine-refresh", async (MachineRefreshReq req, AppDb db) =>
@@ -117,10 +134,14 @@ public static class MachineLicenseApi
         app.MapPost("/api/platform/shops/{id:int}/release-machine", async (int id, HttpContext ctx, AppDb db) =>
         {
             if (!ctx.IsPlatform()) return Error("الحاجة دي لمالك النظام بس", 403);
+            await using var tx=await db.Database.BeginTransactionAsync();
+            await LicenseTransactions.LockAsync(db);
             var shop = await db.Shops.IgnoreQueryFilters().FirstOrDefaultAsync(s => s.Id == id);
             if (shop == null) return Error("المحل مش موجود", 404);
+            if(shop.Plan=="trial") shop.TrialMachineId??=shop.MachineId;
             shop.MachineId = null; shop.MachineBoundAt = null;
             await db.SaveChangesAsync();
+            await tx.CommitAsync();
             return Results.Json(new { ok = true });
         });
 

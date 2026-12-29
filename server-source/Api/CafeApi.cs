@@ -93,6 +93,8 @@ public static class CafeApi
                 if (s == null) return Closed();
                 var m = await db.MenuItems.SingleOrDefaultAsync(x => x.Id == order.MenuItemId && x.Active);
                 if (m == null || m.Stock < order.Qty) return Fail("المخزون مش كفاية. ارفض الطلب", 409);
+                if (!SessionCalc.CanAddItems(s,order.Price,order.Qty))
+                    return Fail("راجع مبلغ الطلب قبل القبول",409);
                 // Separate rows preserve the price locked when the player submitted the order.
                 s.Items.Add(new SessionItem { MenuItemId = m.Id, Name = order.Name, UnitPrice = order.Price, Qty = order.Qty,
                     AddedAt = Clock.Now, AddedBy = ctx.Current().FullName });

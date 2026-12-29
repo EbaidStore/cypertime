@@ -36,6 +36,8 @@ class FakeState {
         'online': true,
         'isVirtual': false,
         'hourlyRate': 25.0,
+        'doubleRate': 35.0,
+        'multiRate': 50.0,
         'defaultMinutes': 30,
         'paired': true,
         'session': {
@@ -344,6 +346,21 @@ class FakeApi extends ShopApi {
               (session['plannedMinutes'] as int) + minutes;
           session['remainingSeconds'] =
               (session['remainingSeconds'] as int) + minutes * 60;
+          return session;
+        case 'rate':
+          // Mirror the response shape; actual accrued-charge logic is tested by the backend.
+          session['rate'] = (body?['hourlyRate'] as num).toDouble();
+          session['playLabel'] = body?['playLabel'];
+          return session;
+        case 'transfer':
+          final source = state.deviceOfSession(id);
+          final target = state.devices.firstWhere((d) => d['id'] == body?['targetDeviceId']);
+          if (target['session'] != null || target['online'] != true) {
+            throw const ApiError(409, 'الجهاز الجديد مش متاح');
+          }
+          source['session'] = null;
+          target['session'] = session;
+          session['deviceId'] = target['id'];
           return session;
         case 'items':
           final menuId = body?['menuItemId'] as int;

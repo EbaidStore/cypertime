@@ -104,8 +104,7 @@ public class AuthService
             if (shop == null) return (null, null, null, "المحل مش موجود");
             if (shop.Status != "active")
                 return (null, null, null, "الاشتراك موقوف. كلم صاحب السيستم.");
-            if (shop.ExpiresAt > 0 && shop.ExpiresAt < Clock.Now && License?.Enforced != true)
-                return (null, null, null, "الاشتراك خلص. جدد الاشتراك عشان تكمل.");
+            // Expiry permits existing accounts to log in and settle outstanding invoices.
         }
 
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
@@ -137,6 +136,17 @@ public class AuthMiddleware
         "/api/license/check", "/api/license/activate", "/api/license/redeem", "/api/license/public-key",
         "/api/license/machine-activate", "/api/license/machine-refresh", "/api/license/local/activate", "/api/license/status"
     };
+    private static bool CanSettleAfterExpiry(string path)
+    {
+        var parts=path.TrimEnd('/').Split('/',StringSplitOptions.RemoveEmptyEntries);
+        if(path=="/api/auth/logout" || path=="/api/shifts/open") return true;
+        if(parts.Length==4 && int.TryParse(parts[2],out _) &&
+            (parts[1]=="sessions" && parts[3] is ("close" or "pause") ||
+             parts[1]=="shifts" && parts[3]=="close" ||
+             parts[1]=="relay" && parts[3]=="poll")) return true;
+        // Existing pending cafe orders may be resolved before closing a session.
+        return parts.Length==5 && parts[1]=="cafe" && parts[2]=="orders" && int.TryParse(parts[3],out _) && parts[4]=="decision";
+    }
     private readonly RequestDelegate _next;
     public AuthMiddleware(RequestDelegate next) => _next = next;
 
@@ -194,13 +204,22 @@ public class AuthMiddleware
         {
             var shop = await db.Shops.IgnoreQueryFilters().FirstOrDefaultAsync(s => s.Id == user.ShopId);
             // Licensed shop servers stay usable after expiry (read-only): the LicenseGuard blocks new sessions instead.
-            if (shop == null || shop.Status != "active" || (!license.Enforced && shop.ExpiresAt > 0 && shop.ExpiresAt < Clock.Now))
+            if (shop == null || shop.Status != "active")
             {
                 ctx.Response.StatusCode = 403;
                 await ctx.Response.WriteAsJsonAsync(new { error = "الاشتراك متوقف أو خلص" });
                 return;
             }
             ctx.Items["shop"] = shop;
+            var expired = license.Enforced ? !license.Current().CanStartSessions
+                : shop.ExpiresAt > 0 && shop.ExpiresAt + LicenseRules.GraceDays*86400L < Clock.Now;
+            if(expired && !HttpMethods.IsGet(ctx.Request.Method) && !HttpMethods.IsHead(ctx.Request.Method)
+                && !CanSettleAfterExpiry(path))
+            {
+                ctx.Response.StatusCode=402;
+                await ctx.Response.WriteAsJsonAsync(new {error="الاشتراك خلص؛ تقدر تحصّل الجلسات المفتوحة وتسوّي الوردية، لكن لا تبدأ شغل جديد",code="license"});
+                return;
+            }
         }
 
         db.TenantId = user.ShopId;

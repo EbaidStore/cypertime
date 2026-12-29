@@ -10,15 +10,23 @@ class RecordsScreen extends StatefulWidget {
 }
 
 class _RecordsScreenState extends State<RecordsScreen> {
-  late final Future<List<Map<String, dynamic>>> rows;
+  late Future<List<Map<String, dynamic>>> rows;
+  final List<int> history=[];
+  int? beforeId;
+  bool get pageMode=>widget.invoices;
 
   @override
   void initState() {
     super.initState();
-    rows = widget.api
-        .request(widget.invoices ? '/api/invoices?limit=20' : '/api/menu')
-        .then((r) => (r as List).cast<Map<String, dynamic>>());
+    rows = load();
   }
+
+  Future<List<Map<String,dynamic>>> load()=>widget.api.request(
+    widget.invoices ? '/api/invoices?limit=20${beforeId==null?"":"&beforeId=$beforeId"}' : '/api/menu'
+  ).then((r)=>(r as List).cast<Map<String,dynamic>>());
+  void next(int id) => setState(() {history.add(beforeId??0);beforeId=id;rows=load();});
+  void back()=>setState(() {final id=history.removeLast();beforeId=id==0?null:id;rows=load();});
+  void refresh()=>setState(()=>rows=load());
 
   String egp(Object? value) =>
       '${(value as num?)?.toStringAsFixed(2) ?? "—"} ج.م';
@@ -26,7 +34,8 @@ class _RecordsScreenState extends State<RecordsScreen> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: Text(widget.invoices ? 'آخر الفواتير' : 'المشروبات والمخزون'),
+      title: Text(widget.invoices ? 'سجل الفواتير' : 'المشروبات والمخزون'),
+      actions:[IconButton(onPressed:refresh,icon:const Icon(Icons.refresh),tooltip:'تحديث')],
     ),
     body: SafeArea(
       child: FutureBuilder<List<Map<String, dynamic>>>(
@@ -47,18 +56,20 @@ class _RecordsScreenState extends State<RecordsScreen> {
             );
           final data = snapshot.data ?? [];
           if (data.isEmpty)
-            return Center(
-              child: Text(
-                widget.invoices ? 'مفيش فواتير لسه' : 'مفيش أصناف لسه',
-              ),
-            );
+            return Center(child:Column(mainAxisSize:MainAxisSize.min,children:[
+              Text(widget.invoices?'مفيش فواتير تانية':'مفيش أصناف لسه'),
+              if(history.isNotEmpty) TextButton(onPressed:back,child:const Text('الصفحة السابقة'))
+            ]));
           return ListView(
             padding: const EdgeInsets.all(16),
             children: [
-              const Padding(
-                padding: EdgeInsets.only(bottom: 12),
-                child: Text('نسخة للعرض، اتجابت وقت فتح الشاشة.'),
-              ),
+              if(pageMode) Row(children:[
+                OutlinedButton(onPressed:history.isEmpty?null:back,child:const Text('الأحدث')),
+                const Spacer(),
+                Text('صفحة ${history.length+1}'),
+                const Spacer(),
+                OutlinedButton(onPressed:data.length==20 && data.last['id'] is num?()=>next((data.last['id'] as num).toInt()):null,child:const Text('الأقدم')),
+              ]),
               for (final row in data)
                 Card(
                   child: widget.invoices
@@ -68,7 +79,7 @@ class _RecordsScreenState extends State<RecordsScreen> {
                             Icons.receipt_long_outlined,
                           ),
                           title: Text(row['number']?.toString() ?? 'فاتورة'),
-                          subtitle: Text(egp(row['total'])),
+                          subtitle: Text('${egp(row['total'])} · ${row['deviceName']??'—'}\n${row['issuedAt']??''}'),
                           children: [
                             for (final line in (row['lines'] as List? ?? []))
                               if (line is Map)

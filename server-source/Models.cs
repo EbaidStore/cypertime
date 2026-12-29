@@ -22,6 +22,7 @@ public class Shop
     public int DeviceLimit { get; set; } = 10;
     public string? MachineId { get; set; }     // computer this shop's license is bound to (cloud side)
     public long? MachineBoundAt { get; set; }
+    public string? TrialMachineId { get; set; }
 }
 
 public class User : ITenantEntity
@@ -218,6 +219,7 @@ public class ActivationCode
     public long CreatedAt { get; set; }
     public long? ValidUntil { get; set; }           // code stops working after this
     public long? UsedAt { get; set; }
+    public string? UsedMachineId { get; set; }
     public long? RevokedAt { get; set; }
     public string? Note { get; set; }
 }

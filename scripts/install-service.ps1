@@ -6,6 +6,7 @@ param(
   [int]$Port = 5080,
   [string]$DataDir = ""
 )
+$ErrorActionPreference = "Stop"
 if (-not (Test-Path $ExePath)) { Write-Error "ExePath not found: $ExePath"; exit 1 }
 if ($DataDir -ne "") {
   if (-not (Test-Path $DataDir)) { New-Item -ItemType Directory -Force -Path $DataDir | Out-Null }
@@ -19,12 +20,21 @@ if ($DataDir -ne "") {
 }
 
 # stop/remove any previous instance
-sc.exe stop  $ServiceName 2>$null | Out-Null
-sc.exe delete $ServiceName 2>$null | Out-Null
-Start-Sleep -Seconds 1
+$existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+if ($null -ne $existing) {
+  if ($existing.Status -ne "Stopped") {
+    Stop-Service -Name $ServiceName -ErrorAction Stop
+    $existing.WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
+  }
+  sc.exe delete $ServiceName | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "Unable to remove previous service" }
+  $existing.Dispose()
+  Start-Sleep -Seconds 2
+}
 
 # create the service, auto-start with Windows
 sc.exe create $ServiceName binPath= "`"$ExePath`"" start= auto DisplayName= "CyberTime Local Server" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "Unable to create CyberTime service" }
 sc.exe description $ServiceName "CyberTime cyber-cafe local server (timers, device control, cloud relay)." | Out-Null
 
 # WATCHDOG: on crash, restart after 5s; reset the fail counter daily. Three recovery actions.
@@ -34,5 +44,14 @@ sc.exe failureflag $ServiceName 1 | Out-Null
 # port for the local server (read by the app via CYBERCAFE_PORT)
 [Environment]::SetEnvironmentVariable("CYBERCAFE_PORT", "$Port", "Machine") | Out-Null
 
-sc.exe start $ServiceName | Out-Null
+Start-Service -Name $ServiceName -ErrorAction Stop
+$ready = $false
+for ($i = 0; $i -lt 30; $i++) {
+  try {
+    $health = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/health" -TimeoutSec 2
+    if ($health.ok -eq $true -and $health.dbOk -eq $true -and $health.version -eq "1.8.1") { $ready = $true; break }
+  } catch { }
+  Start-Sleep -Seconds 1
+}
+if (-not $ready) { throw "CyberTime service started but API/database health check failed. Check service and server logs." }
 Write-Host "CyberTime service installed (auto-start + auto-restart on failure) on port $Port."

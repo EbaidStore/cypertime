@@ -7,8 +7,9 @@ public static class SessionsApi
 {
     public static void Map(WebApplication app)
     {
-        app.MapGet("/api/sessions/active", async (AppDb db) =>
+        app.MapGet("/api/sessions/active", async (AppDb db, HttpContext ctx) =>
         {
+            if (ctx.CurrentShop()==null || !ctx.Can(Perms.Sessions)) return Forbid();
             var now = Clock.Now;
             var sessions = await db.Sessions.Include(s => s.Items)
                 .Where(s => s.State == "running" || s.State == "paused" || s.State == "ended")
@@ -21,8 +22,9 @@ public static class SessionsApi
             }));
         });
 
-        app.MapGet("/api/sessions/{id:int}", async (int id, AppDb db) =>
+        app.MapGet("/api/sessions/{id:int}", async (int id, AppDb db, HttpContext ctx) =>
         {
+            if (ctx.CurrentShop()==null || !ctx.Can(Perms.Sessions)) return Forbid();
             var s = await db.Sessions.Include(x => x.Items).FirstOrDefaultAsync(x => x.Id == id);
             if (s == null) return NotFound();
             return Results.Json(Dto.Session(s, Clock.Now));
@@ -76,6 +78,20 @@ public static class SessionsApi
                     booking.StartAt is long booked && booked > now + 900 || booking.EndAt is long end && end < now)
                     return CustomerApi.Error("الحجز ده مش متاح للجهاز أو الوقت الحالي", 409);
             }
+            if (booking?.EndAt is long reservedEnd)
+            {
+                var allowed = (int)Math.Max(0,(reservedEnd-now)/60);
+                if(allowed < 1) return CustomerApi.Error("وقت الحجز خلص",409);
+                if(openTime) minutes = Math.Min(minutes, allowed);
+                else if(minutes > allowed) return CustomerApi.Error("المدة دي أطول من الوقت المتبقي في الحجز",409);
+            }
+            if(openTime)
+            {
+                var next = await db.Bookings.Where(x=>x.DeviceId==id && x.State=="reserved" && x.Id!=req.BookingId && x.StartAt>now)
+                    .OrderBy(x=>x.StartAt).Select(x=>x.StartAt).FirstOrDefaultAsync();
+                if(next is long at) minutes=Math.Min(minutes,(int)((at-now)/60));
+                if(minutes<1) return CustomerApi.Error("فيه حجز قريب للجهاز",409);
+            }
             if (await BookingApi.Overlap(db, id, now, now + minutes * 60L, booking?.Id))
                 return CustomerApi.Error("الجلسة هتدخل على حجز تاني. اختار مدة أقصر أو جهاز تاني", 409);
             if (req.Mode is not (null or "session") || req.Scope is not (null or "session"))
@@ -110,12 +126,22 @@ public static class SessionsApi
             db.Sessions.Add(session);
             d.ConsoleState = "running";
             d.PadLocked = 0; d.InputLockReportedAt = null;
+            d.Controllers = null; d.ControllersAt = null;
             d.LastError = null;
-            await db.SaveChangesAsync();
-            SessionAudit.Add(db, session, "start", ctx, minutes);
-            await db.SaveChangesAsync();
-            if (req.Rate != null) { SessionAudit.Add(db, session, "manual_rate", ctx); await db.SaveChangesAsync(); }
-            await tx.CommitAsync();
+            try
+            {
+                await db.SaveChangesAsync();
+                SessionAudit.Add(db, session, "start", ctx, minutes);
+                await db.SaveChangesAsync();
+                if (req.Rate != null) { SessionAudit.Add(db, session, "manual_rate", ctx); await db.SaveChangesAsync(); }
+                await tx.CommitAsync();
+            }
+            catch
+            {
+                if(!d.IsVirtual && !LanRelayApi.IsRelay(d))
+                    await gw.For(d).StopAsync(d,"none"); // best effort; caller receives failure, not a successful start
+                throw;
+            }
             return Results.Json(Dto.Session(session, Clock.Now));
         });
 
@@ -126,8 +152,11 @@ public static class SessionsApi
             if (!ctx.Can(Services.Perms.Sessions)) return Forbid();
             await using var tx = await db.Database.BeginTransactionAsync();
             await ShiftApi.LockAsync(db);
-            var s = await OpenSession(db, id);
-            if (s == null) return NotFound();
+            var s=await db.Sessions.Include(x=>x.Items).FirstOrDefaultAsync(x=>x.Id==id);
+            if(s==null) return NotFound();
+            if(req.RequestId!=null && !Guid.TryParse(req.RequestId,out _)) return CustomerApi.Error("معرّف العملية غير صالح");
+            if(await Idem.SeenAsync(db,req.RequestId,Idem.ForRequest("extend",new {id, minutes=req.Minutes??15}))) return Results.Json(Dto.Session(s,Clock.Now));
+            if(!SessionCalc.IsOpen(s)) return CustomerApi.Error("الجلسة مقفولة",409);
             if (s.OpenTime) return CustomerApi.Error("الوقت المفتوح لا يحتاج تمديدًا؛ أغلقه عند الانتهاء", 409);
             if (s.State == "ended" || SessionCalc.Remaining(s, Clock.Now) == 0) return CustomerApi.Error("وقت الجلسة خلص. اقفلها بالفاتورة", 409);
             var d = await db.Devices.FindAsync(s.DeviceId);
@@ -138,12 +167,6 @@ public static class SessionsApi
             var now = Clock.Now;
             if (await BookingApi.Overlap(db, d.Id, now, now + SessionCalc.Remaining(s, now) + minutes * 60L, null))
                 return CustomerApi.Error("التمديد هيدخل على حجز تاني", 409);
-            // Idempotency: if an offline queue replays the same extend, don't add the time twice.
-            if (req.RequestId is { Length: > 0 } rid && Guid.TryParse(rid, out _) && await Idem.SeenAsync(db, rid, "extend"))
-            {
-                await tx.CommitAsync();
-                return Results.Json(Dto.Session(s, Clock.Now));
-            }
             var res = await gw.For(d).ExtendAsync(d, minutes);
             if (!res.Ok) return Results.Json(new { error = res.Error }, statusCode: 502);
 
@@ -163,7 +186,7 @@ public static class SessionsApi
                 return Results.Json(new { error = "الإيقاف المؤقت لصاحب المحل بس" }, statusCode: 403);
             var s = await OpenSession(db, id);
             if (s == null) return NotFound();
-            if (s.State != "running")
+            if (s.State != "running" || SessionCalc.Remaining(s,Clock.Now)==0)
                 return Results.Json(new { error = "الجلسة مش شغالة، مفيش حاجة تتوقف" }, statusCode: 409);
             var d = await db.Devices.FindAsync(s.DeviceId);
             if (d == null) return NotFound();
@@ -191,10 +214,14 @@ public static class SessionsApi
             var d = await db.Devices.FindAsync(s.DeviceId);
             if (d == null) return NotFound();
 
+            var now = Clock.Now;
+            if (SessionCalc.Remaining(s, now) <= 0) return CustomerApi.Error("وقت الجلسة خلص؛ حصّل الفاتورة",409);
+            if(await BookingApi.Overlap(db,d.Id,now,now+SessionCalc.Remaining(s,now),null))
+                return CustomerApi.Error("استئناف الجلسة هيدخل على حجز تاني",409);
             var res = await gw.For(d).ResumeAsync(d);
             if (!res.Ok) return Results.Json(new { error = res.Error }, statusCode: 502);
 
-            var now = Clock.Now;
+            now = Clock.Now;
             if (s.PausedAt is long paused) s.PausedSeconds += (int)Math.Max(0, now - paused);
             s.PausedAt = null;
             s.State = "running"; d.InputLockReportedAt = null;
@@ -211,15 +238,14 @@ public static class SessionsApi
             if (!ctx.Can(Services.Perms.Items)) return Forbid();
             var s = await db.Sessions.Include(x => x.Items).FirstOrDefaultAsync(x => x.Id == id);
             if (s == null) return NotFound();
+            if (req.RequestId != null && !Guid.TryParse(req.RequestId, out _))
+                return CustomerApi.Error("معرّف طلب المشروب غير صالح");
+            var op = Idem.ForRequest("session_item", new { id, req.MenuItemId, qty=req.Qty??1 });
+            // A response can be lost after commit, even if the session has since been closed.
+            if (await Idem.SeenAsync(db, req.RequestId, op))
+                return Results.Json(Dto.Session(s, Clock.Now));
             if (!SessionCalc.IsOpen(s))
                 return Results.Json(new { error = "الجلسة مقفولة أو مدمجة" }, statusCode: 409);
-
-            if (req.RequestId is { Length: > 0 } requestId && Guid.TryParse(requestId, out _) &&
-                await Idem.SeenAsync(db, requestId, "session_item"))
-            {
-                await tx.CommitAsync();
-                return Results.Json(Dto.Session(s, Clock.Now));
-            }
             var m = await db.MenuItems.FindAsync(req.MenuItemId ?? 0);
             if (m == null || !m.Active) return Results.Json(new { error = "الصنف مش موجود" }, statusCode: 404);
 
@@ -228,6 +254,8 @@ public static class SessionsApi
             if (m.Stock < qty)
                 return Results.Json(new { error = $"مخزون {m.Name} مش كفاية (فاضل {m.Stock})" }, statusCode: 409);
 
+            if (!SessionCalc.CanAddItems(s,m.Price,qty))
+                return CustomerApi.Error("الإجمالي خارج الحدود المسموحة، راجع سعر الصنف والكمية",409);
             var line = s.Items.FirstOrDefault(i => i.MenuItemId == m.Id && i.UnitPrice == m.Price);
             if (line != null) line.Qty += qty;
             else
@@ -280,6 +308,7 @@ public static class SessionsApi
                 });
             }
 
+            s.Items.Remove(line);
             db.SessionItems.Remove(line);
             await db.SaveChangesAsync();
             await tx.CommitAsync();
@@ -319,16 +348,24 @@ public static class SessionsApi
                 return CustomerApi.Error("اختار حساب عميل من المحل");
             var time = SessionCalc.TimeCharge(s, now);
             var items = SessionCalc.ItemsTotal(s);
+            if ((req.ExpectedItemsPiastres is int expectedItems && expectedItems != items) ||
+                (req.ExpectedDeviceId is int expectedDevice && expectedDevice != s.DeviceId) ||
+                (req.ExpectedRatePiastres is int expectedRate && expectedRate != s.Rate))
+                return Results.Json(new {error="بيانات الفاتورة اتغيرت. راجع الجهاز والسعر والمشروبات قبل التحصيل",code="bill_changed"},statusCode:409);
             var seconds = checked((int)SessionCalc.BillableSeconds(s, now));
             var usedSeconds = method == "prepaid_hours" ? seconds : 0;
             if (method == "prepaid_hours" && (customer!.PrepaidSeconds < usedSeconds || customer.Balance < items))
                 return CustomerApi.Error("دقايق الباقة أو رصيد المشروبات مش كفاية", 409);
             if (method == "prepaid_hours") time = 0;
-            var total = time + items;
+            if ((long)time + items > int.MaxValue) return CustomerApi.Error("راجع إجمالي الفاتورة قبل التحصيل",409);
+            var total = checked(time + items);
             if (method == "prepaid" && customer!.Balance < total) return CustomerApi.Error("الرصيد المدفوع مش كفاية", 409);
             if (method == "deferred" && (customer!.CreditLimit <= 0 || customer.Debt + total > customer.CreditLimit))
                 return CustomerApi.Error("الفاتورة بتعدّي حد الآجل للعميل", 409);
-            if (s.State != "ended")
+            var offlineClose = !d.IsVirtual && d.Type!="billiard" && !LanRelayApi.Connected(d,now);
+            if(offlineClose && req.ConfirmOfflineClose!=true)
+                return Results.Json(new {error="الجهاز غير متصل ولا يمكن تأكيد قفل اللعب. أكّد الإغلاق بعد التأكد أنه متوقف.",code="offline_close_confirmation"},statusCode:409);
+            if (s.State != "ended" && !offlineClose)
             {
                 var powerAction = req.PowerAction is "none" or "rest_mode" or "turn_off" ? req.PowerAction! : "none";
                 var res = await gw.For(d).StopAsync(d, powerAction);
@@ -389,15 +426,16 @@ public static class SessionsApi
                     Kind = method == "deferred" ? "deferred" : "purchase", Method = method, Amount = total, Seconds = usedSeconds,
                     Points = points, At = now, By = ctx.Current().FullName });
             }
-            SessionAudit.Add(db, s, "close", ctx);
+            SessionAudit.Add(db, s, offlineClose ? "close_offline_confirmed_by_cashier" : "close", ctx);
             invoice.Number = $"INV-{ShopClock.Local(now):yyyyMMdd}-{invoice.Id:D4}";
             s.InvoiceId = invoice.Id;
             d.ConsoleState = "idle";
-            d.PadLocked = 1; d.InputLockReportedAt = null;
+            if(d.IsVirtual) d.PadLocked = 1;
+            d.InputLockReportedAt = null;
             await db.SaveChangesAsync();
 
             await tx.CommitAsync();
-            if (!d.IsVirtual)
+            if (!d.IsVirtual && !offlineClose && !LanRelayApi.IsRelay(d) && d.Type != "billiard")
             {
                 // The bill on the TV: the player sees exactly what the cashier charged.
                 var bill = $"فاتورة {d.Name}: {minutes} دقيقة = {TvOverlay.Egp(time)}" +

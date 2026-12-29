@@ -4,7 +4,8 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 class ApiError implements Exception {
-  const ApiError(this.status, this.message);
+  const ApiError(this.status, this.message, {this.code});
+  final String? code;
   final int status;
   final String message;
   @override
@@ -82,6 +83,7 @@ class ShopApi {
             data is Map && data['error'] is String
                 ? data['error'] as String
                 : 'السيرفر رجّع خطأ (${res.statusCode})',
+            code: data is Map ? data['code']?.toString() : null,
           );
         }
         if (data == null) {

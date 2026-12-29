@@ -1,23 +1,49 @@
 # ضعه في مستودعك تحت: .github/workflows/release.yml
-# يبني كل مكوّنات CyberTime 1.7 دفعة واحدة ويرفعها كـArtifacts:
+# يبني كل مكوّنات CyberTime 1.8 دفعة واحدة ويرفعها كـArtifacts:
 #   - Windows (تطبيق Flutter: كاشير + منصّة، حسب الدور) + CyberTime-Setup.exe (Inno Setup)
 #   - Android APK
 #   - Web (نسخة المتصفح)
 #   - Backend (.NET 10 publish) + سكربت خدمة Windows
 # التطبيق واحد Flutter بأدوار (كاشير/منصّة/موبايل)، فنسخة ويندوز واحدة تغطّي الكاشير والمنصّة.
+<<<<<<< Updated upstream
 name: Build CyberTime 1.7.1
 on:
   workflow_dispatch:
   push:
     tags: [ 'v1.7*' ]
     branches: [ main, master ]
+=======
+name: Build CyberTime 1.8.1 Stability
+on:
+  workflow_dispatch:
+  push:
+    tags: [ 'v1.8*' ]
+    branches: [ main, master, rc4-merged, rc5-staff-sync, rc6-stability, rc7-fixes ]
+>>>>>>> Stashed changes
 
 env:
   SHOP_SERVER: https://cybertime.runasp.net
   FLUTTER_VERSION: '3.50.4'
 
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: '10.0.x' }
+      - name: Server integration tests
+        run: dotnet run --project tests/server/ServerChecks.csproj -c Release
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable, flutter-version: '3.50.4' }
+      - run: flutter pub get
+        working-directory: app
+      - name: Session, sync and offline regression tests
+        run: flutter test --reporter expanded test/local_session_test.dart test/live_session_test.dart test/session_flow_test.dart test/sync_controller_test.dart test/offline_queue_test.dart test/sync_cache_test.dart test/checkout_safety_test.dart
+        working-directory: app
+
   android:
+    needs: verify
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,16 +51,41 @@ jobs:
         with: { channel: stable, flutter-version: '3.50.4' }
       - run: flutter pub get
         working-directory: app
+<<<<<<< Updated upstream
       - run: flutter test test/live_session_test.dart test/session_flow_test.dart test/sync_controller_test.dart test/offline_queue_test.dart
         working-directory: app
+=======
+      - name: Prepare optional Android release signing
+        shell: bash
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          CT_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          CT_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          CT_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -n "$KEYSTORE" ]]; then
+            test -n "$CT_ANDROID_KEYSTORE_PASSWORD" && test -n "$CT_ANDROID_KEY_ALIAS" && test -n "$CT_ANDROID_KEY_PASSWORD"
+            printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/cybertime-release.jks"
+            chmod 600 "$RUNNER_TEMP/cybertime-release.jks"
+            echo "CT_ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/cybertime-release.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No production signing key configured. APK is for testing only."
+          fi
+>>>>>>> Stashed changes
       - run: flutter build apk --release --dart-define=SHOP_SERVER=${{ env.SHOP_SERVER }}
         working-directory: app
+        env:
+          CT_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          CT_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          CT_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
       - uses: actions/upload-artifact@v4
         with:
+          if-no-files-found: error
           name: CyberTime-Android
           path: app/build/app/outputs/flutter-apk/app-release.apk
 
   web:
+    needs: verify
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -46,26 +97,29 @@ jobs:
         working-directory: app
       - uses: actions/upload-artifact@v4
         with:
+          if-no-files-found: error
           name: CyberTime-Web
           path: app/build/web
 
   backend:
+    needs: verify
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with: { dotnet-version: '10.0.x' }
-      - run: dotnet run --project tests/server/ServerChecks.csproj -c Release
       - run: dotnet publish -c Release -o publish --no-self-contained
         working-directory: server-source
       - name: include Windows service installer
-        run: cp scripts/install-service.ps1 server-source/publish/ || true
+        run: cp scripts/install-service.ps1 server-source/publish/
       - uses: actions/upload-artifact@v4
         with:
+          if-no-files-found: error
           name: CyberTime-Backend
           path: server-source/publish
 
   windows:
+    needs: verify
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -102,6 +156,7 @@ jobs:
         run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" cybertime-setup.iss'
       - uses: actions/upload-artifact@v4
         with:
+          if-no-files-found: error
           name: CyberTime-Windows
           path: |
             ${{ github.workspace }}/stage/CyberTime-Setup.exe

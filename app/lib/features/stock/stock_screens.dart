@@ -962,16 +962,14 @@ class _StockItemSheetState extends State<StockItemSheet> {
   Future<void> save() async {
     if (busy) return;
     final itemName = name.text.trim();
-    final priceValue = double.tryParse(
-      asciiDigits(price.text).trim().replaceAll(',', '.'),
-    );
+    final priceValue = parseMoneyInput(price.text,max:10000);
     final stockValue = int.tryParse(asciiDigits(stock.text).trim());
     String? problem;
     if (itemName.isEmpty) {
       problem = 'اكتب اسم الصنف';
     } else if (priceValue == null || priceValue <= 0) {
       problem = 'السعر لازم يكون رقم أكبر من صفر';
-    } else if (stockValue == null || stockValue < 0) {
+    } else if (stockValue == null || stockValue < 0 || stockValue > 1000000) {
       problem = 'الكمية لازم تكون رقم صحيح صفر أو أكتر';
     }
     if (problem != null) {
@@ -987,8 +985,12 @@ class _StockItemSheetState extends State<StockItemSheet> {
         await widget.api.request(
           '/api/menu/${widget.item!['id']}',
           body: {
+            'name': itemName,
             'price': priceValue,
-            'stock': stockValue,
+            if (stockValue != widget.item!['stock']) ...{
+              'stock': stockValue,
+              'expectedStock': widget.item!['stock'],
+            },
             if (imageChanged) 'image': image ?? '',
           },
           method: 'PUT',
@@ -1149,7 +1151,7 @@ class _StockItemSheetState extends State<StockItemSheet> {
               const SizedBox(height: 8),
               TextField(
                 controller: name,
-                enabled: !editing,
+                enabled: !busy,
                 textInputAction: TextInputAction.next,
                 decoration: const InputDecoration(
                   labelText: 'اسم الصنف',

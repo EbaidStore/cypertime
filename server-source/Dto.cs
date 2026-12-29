@@ -64,6 +64,9 @@ public static class Dto
         notes = d.Notes,
         padLocked = d.IsVirtual ? d.PadLocked > 0 : InputLockReport.Fresh(d,now) == "locked",
         inputLockStatus = InputLockReport.Fresh(d,now),
+        controlPending = d.RelayKey!=null && s?.State=="running" && SessionCalc.Remaining(s,now)>0 && InputLockReport.Fresh(d,now)!="unlocked",
+        controlConfirmed = d.IsVirtual || (s?.State=="running" && SessionCalc.Remaining(s,now)>0
+                ? InputLockReport.Fresh(d,now)=="unlocked" : InputLockReport.Fresh(d,now)=="locked"),
         inputLockReportedAt = Clock.Iso(d.InputLockReportedAt),
         autoLock = d.AutoLock,
         session = s == null ? null : Session(s, now)

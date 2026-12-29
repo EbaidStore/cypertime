@@ -95,7 +95,7 @@ void main() {
       await tap('INV-001');
       expect(find.text('وقت لعب · 30 دقيقة'), findsOneWidget);
       await save('07-invoices');
-      Navigator.of(tester.element(find.text('آخر الفواتير'))).pop();
+      Navigator.of(tester.element(find.text('سجل الفواتير'))).pop();
       await tester.pumpAndSettle();
       await tap('المزيد');
       await save('08-settings');

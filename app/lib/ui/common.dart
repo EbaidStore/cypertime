@@ -446,6 +446,14 @@ bool validCachedSubscription(Object? profile, DateTime now) {
   return DateTime.tryParse(raw)?.isAfter(now) ?? false;
 }
 
+// Empty input and an intentional zero have different accounting meanings.
+double? parseMoneyInput(String input, {double max = 10000000}) {
+  final text = asciiDigits(input.trim()).replaceAll('٫','.').replaceAll(',','.');
+  if (!RegExp(r'^([0-9]+(\.[0-9]{1,2})?|\.[0-9]{1,2})$').hasMatch(text)) return null;
+  final value = double.tryParse(text);
+  return value!=null && value.isFinite && value>=0 && value<=max ? value : null;
+}
+
 String asciiDigits(String input) {
   const arabic = '٠١٢٣٤٥٦٧٨٩';
   const persian = '۰۱۲۳۴۵۶۷۸۹';

@@ -57,11 +57,17 @@ class OfflineQueue {
 
   final FlutterSecureStorage _s;
   final Random _rnd;
-  Future<void> _tail = Future<void>.value();
+  // Instances for the same account can overlap during a rapid logout/login.
+  static final _writers = <String, Future<void>>{};
 
   Future<T> _serial<T>(Future<T> Function() work) {
-    final result = _tail.then((_) => work());
-    _tail = result.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    final previous = _writers[_queueKey] ?? Future<void>.value();
+    final result = previous.then((_) => work());
+    final tail = result.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    _writers[_queueKey] = tail;
+    unawaited(tail.then((_) {
+      if (identical(_writers[_queueKey], tail)) _writers.remove(_queueKey);
+    }));
     return result;
   }
 
@@ -82,7 +88,8 @@ class OfflineQueue {
       final list = (jsonDecode(raw) as List).cast<Map<String, dynamic>>();
       return list.map(QueuedOp.fromJson).toList();
     } catch (_) {
-      return [];
+      // Never overwrite a corrupt ledger with an empty queue.
+      throw const FormatException('تعذرت قراءة الطلبات المحلية. احفظ نسخة من بيانات التطبيق وراجع الدعم.');
     }
   }
 
@@ -92,6 +99,23 @@ class OfflineQueue {
   Future<List<QueuedOp>> load() => _read(queueKey);
   Future<List<QueuedOp>> deadLetters() => _read(deadKey);
   Future<int> pending() async => (await load()).length;
+
+  Future<({int waiting, List<QueuedOp> rejected})> forSession(int sessionId) =>
+      _serial(() async {
+        final path = '/api/sessions/$sessionId/items';
+        final waiting = (await load()).where((op) => op.path == path).length;
+        final rejected = (await deadLetters()).where((op) => op.path == path).toList();
+        return (waiting: waiting, rejected: rejected);
+      });
+
+  Future<void> acknowledgeFailures(Set<String> reviewed) => _serial(() async {
+    final dead = await deadLetters();
+    dead.removeWhere((op) => reviewed.contains(op.requestId));
+    await _write(_deadKey, dead);
+  });
+
+  static bool retryable(int status) => status == 0 || status == 408 ||
+      status == 425 || status == 429 || (status >= 500 && status <= 599);
 
   /// Capture a mutating op for later replay. Returns the op (with its requestId),
   /// so the caller can apply an optimistic local change under the same id.
@@ -131,8 +155,13 @@ class OfflineQueue {
     while (ops.isNotEmpty) {
       final op = ops.first;
       if (allowReplay != null && !allowReplay(op)) {
+<<<<<<< Updated upstream
         dead.add(op); ops = ops.sublist(1);
         await _write(deadKey, dead); await _write(queueKey, ops);
+=======
+        if (!dead.any((entry) => entry.requestId == op.requestId)) dead.add(op); ops = ops.sublist(1);
+        await _write(_deadKey, dead); await _write(_queueKey, ops);
+>>>>>>> Stashed changes
         continue;
       }
       try {
@@ -142,9 +171,9 @@ class OfflineQueue {
         await _write(queueKey, ops);
         sent++;
       } on ApiError catch (e) {
-        if (e.status == 0) break; // network still down: keep the queue intact
+        if (retryable(e.status) || e.status == 401) break; // Preserve order until recovery or reauthentication.
         // Server rejected it for a real reason (conflict/validation): dead-letter it.
-        dead.add(op);
+        if (!dead.any((entry) => entry.requestId == op.requestId)) dead.add(op);
         ops = ops.sublist(1);
         await _write(deadKey, dead);
         await _write(queueKey, ops);

@@ -10,8 +10,9 @@ public record StartReq(int? Minutes, string? Mode, string? Scope, string? Player
 public record ExtendReq(int? Minutes, string? RequestId = null);
 public record RestoreReq(string? Backup);
 public record ItemReq(int? MenuItemId, int? Qty, string? RequestId = null);
-public record CloseReq(string? PaymentMethod, string? PowerAction, int? CustomerId);
-public record MenuReq(string? Name, string? Category, decimal? Price, int? Stock, int? LowStockAt, bool? Active, string? Emoji, string? Image);
+public record CloseReq(string? PaymentMethod, string? PowerAction, int? CustomerId, bool? ConfirmOfflineClose = null,
+    int? ExpectedItemsPiastres = null, int? ExpectedDeviceId = null, int? ExpectedRatePiastres = null);
+public record MenuReq(string? Name, string? Category, decimal? Price, int? Stock, int? LowStockAt, bool? Active, string? Emoji, string? Image, int? ExpectedStock = null);
 public record StockReq(int? Delta, int? Set);
 public record LockReq(bool? Locked);
 public record UserReq(string? Username, string? Password, string? FullName, string? Role, bool? Active, string[]? Permissions);

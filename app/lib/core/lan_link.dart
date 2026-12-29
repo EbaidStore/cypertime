@@ -11,7 +11,93 @@ import 'package:flutter/services.dart' show rootBundle;
 /// loader port. No PC and no internet needed — only that the phone and the console are on the
 /// same Wi-Fi. This is the "phone uploads the payload itself" piece.
 class LanLink {
+<<<<<<< Updated upstream
   // Bundled payload binaries (shipped inside the app).
+=======
+  static const _relayKeyFile = '/data/cybertime/shop-link.id';
+  static final Map<String, String> _lastRelayState = {};
+  static final Map<String, DateTime> _relayWriters = {};
+  static final Map<String, int> _relayOverlay = {};
+  static final Map<String, DateTime> _relayOverlayAt = {};
+  static const _relayTimeout = Duration(seconds: 3);
+
+  /// Install identity only after the owner has selected and verified his PS4.
+  /// Never claim an arbitrary FTP service or a device with the same IP on another LAN.
+  static Future<void> prepareRelay(String ip, String key) async {
+    if (!privateIp(ip)) throw StateError('عنوان محلي مطلوب');
+    final ch = _Ftp(ip, ftpPort('ps4'));
+    try {
+      await ch.connect(_relayTimeout);
+      await ch.mkd('/data/cybertime');
+      await ch.store('/data/cybertime/ps4lock.cmd', utf8.encode('1 1 0 0 0\n'), timeout: _relayTimeout);
+      await ch._cmd('DELE /data/cybertime/draw_panel', _relayTimeout);
+      await ch.store(_relayKeyFile, utf8.encode(key), timeout: _relayTimeout);
+      final back = utf8.decode(await ch.read(_relayKeyFile, 128, timeout: _relayTimeout));
+      if (back != key) throw StateError('فشل التحقق من هوية الجهاز');
+    } finally { ch.close(); }
+  }
+
+  /// A LAN transport, not a second timer or a second invoice database.
+  /// Only the cloud server can decide which console is allowed to play.
+  static Future<void> relayPoll(ShopApi api, Map row, String instance) async {
+    final ip = row['ip']?.toString() ?? '';
+    final key = row['key']?.toString() ?? '';
+    if (!privateIp(ip) || key.isEmpty) return;
+    final ch = _Ftp(ip, ftpPort('ps4'));
+    bool verified = false;
+    try {
+      await ch.connect(_relayTimeout);
+      final marker = utf8.decode(await ch.read(_relayKeyFile, 128, timeout: _relayTimeout));
+      if (marker != key) return;
+      verified = true;
+      String? state;
+      try { state = utf8.decode(await ch.read('/data/cybertime/state.log', 1024, timeout: _relayTimeout)).trim(); } catch (_) {}
+      final before = _lastRelayState[key];
+      if (state != null) _lastRelayState[key] = state;
+      final fresh = state != null && before != null && state != before;
+      final lockState = !fresh ? null : state!.contains(' locked=1 ') ? 'locked' : state!.contains(' locked=0 ') ? 'unlocked' : null;
+      final command = await api.request('/api/relay/${row['id']}/poll', body: {
+        'key': key, 'instance': instance, 'online': true,
+        'gameLive': fresh, 'state': lockState,
+        'overlayRevision': DateTime.now().difference(_relayOverlayAt[key] ?? DateTime.fromMillisecondsSinceEpoch(0)).inSeconds < 60 ? _relayOverlay[key] : null,
+        // 0.8.2 cannot reliably count controllers while unlocked. Never fabricate a count.
+      }, timeout: const Duration(seconds: 5)) as Map;
+      if (command['writer'] != true) { _relayWriters.remove(key); return; }
+      _relayWriters[key] = DateTime.now();
+      final locked = command['locked'] != false;
+      final seq = DateTime.now().millisecondsSinceEpoch;
+      // flags=1, field 4 = UTC expiry, understood by the 0.8.2-r1 candidate. Legacy 0.8.2
+      // ignores these fields; never claim a client-loss fail-safe for the old binary.
+      final leaseUntil = (command['leaseUntil'] as num?)?.toInt() ?? 0;
+      await ch.store('/data/cybertime/ps4lock.cmd', utf8.encode('$seq ${locked ? 1 : 0} 0 ${locked ? 0 : leaseUntil} 1\n'), timeout: _relayTimeout);
+      // Keep the actual TV bill; only upload when changed to avoid needless redraw/file replacement.
+      if (locked) {
+        final bill = ((command['billPiastres'] as num? ?? 0) / 100).toStringAsFixed(2);
+        await ch.store('/data/cybertime/notify.txt', utf8.encode('لا يوجد وقت - توجه للكاشير · الحساب: $bill ج.م'), timeout: _relayTimeout);
+      }
+      final overlay = command['overlay'];
+      if (overlay is String && overlay.isNotEmpty) {
+        await ch.store('/data/cybertime/overlay.bin', base64Decode(overlay), timeout: const Duration(seconds: 10));
+        _relayOverlay[key] = (command['overlayRevision'] as num).toInt();
+        _relayOverlayAt[key] = DateTime.now();
+      }
+    } catch (_) {
+      // If this client owned the writer and the LAN is still reachable, best-effort lock.
+      // A killed client or powered-off PC cannot guarantee this with the legacy PRX.
+      final previousWriter = _relayWriters.remove(key);
+      if (verified && previousWriter != null && DateTime.now().difference(previousWriter).inSeconds < 15) {
+        try { await ch.store('/data/cybertime/ps4lock.cmd', utf8.encode('${DateTime.now().millisecondsSinceEpoch} 1 0 0 0\n'), timeout: _relayTimeout); } catch (_) {}
+      }
+      if (previousWriter != null && DateTime.now().difference(previousWriter).inSeconds < 15) {
+        try { await api.request('/api/relay/${row['id']}/poll', body:{
+          'key':key,'instance':instance,'online':false,'gameLive':false
+        },timeout:const Duration(seconds:3)); } catch (_) {}
+      }
+    } finally { ch.close(); }
+  }
+
+  // The plugin shipped inside the app; this is the whole payload (no ELF needed on a GoldHEN console).
+>>>>>>> Stashed changes
   static const _elfPs4 = 'assets/payload/playtime_guard.elf';
   static const _elfPs5 = 'assets/payload/playtime_guard_ps5.elf';
   static const _prx = 'assets/payload/cybertime_input.prx';

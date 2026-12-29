@@ -15,8 +15,27 @@ public class IdempotencyKey : ITenantEntity
     public long At { get; set; }
 }
 
+public sealed class IdempotencyConflictException : Exception {}
+
 public static class Idem
 {
+    public static async Task HandleConflictAsync(HttpContext ctx, RequestDelegate next)
+    {
+        try { await next(ctx); }
+        catch (CyberCafe.Api.IdempotencyConflictException) when(!ctx.Response.HasStarted)
+        {
+            ctx.Response.StatusCode=409;
+            await ctx.Response.WriteAsJsonAsync(new {error="معرّف الطلب مستخدم لعملية مختلفة",code="request_conflict"});
+        }
+    }
+
+    // Keep the existing tenant/request unique key. Store a digest, never a raw note or customer name.
+    public static string ForRequest(string operation, object input)
+    {
+        var data = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(input);
+        return operation + "|" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data));
+    }
+
     /// <summary>
     /// Returns true if this RequestId was already processed for the current shop (a replay) —
     /// the caller must then skip the side effect and return the current state. On first sight it
@@ -26,7 +45,16 @@ public static class Idem
     public static async Task<bool> SeenAsync(AppDb db, string? requestId, string op)
     {
         if (string.IsNullOrEmpty(requestId)) return false;
-        if (await db.IdempotencyKeys.AnyAsync(x => x.RequestId == requestId)) return true;
+        if(Guid.TryParse(requestId,out var key)) requestId=key.ToString("D");
+        var existing=await db.IdempotencyKeys.FirstOrDefaultAsync(x=>x.RequestId==requestId);
+        if(existing!=null)
+        {
+            // Previously committed 1.8.0 records only carry the operation name.
+            var separator = op.IndexOf('|');
+            if (existing.Op != op && !(separator > 0 && existing.Op == op[..separator]))
+                throw new IdempotencyConflictException();
+            return true;
+        }
         db.IdempotencyKeys.Add(new IdempotencyKey { RequestId = requestId, Op = op, At = Clock.Now });
         return false;
     }

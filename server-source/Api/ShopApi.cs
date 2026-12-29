@@ -5,6 +5,16 @@ namespace CyberCafe.Api.Api;
 
 public static class ShopApi
 {
+    private static bool ValidPrice(decimal price) =>
+        price >= 0.01m && price <= 10000m && decimal.Round(price,2) == price;
+    private static void AdjustStock(AppDb db, MenuItem item, int quantity, HttpContext ctx, string note)
+    {
+        var diff = quantity-item.Stock;
+        if(diff==0) return;
+        item.Stock=quantity;
+        db.StockMoves.Add(new StockMove {MenuItemId=item.Id,ItemName=item.Name,Kind="adjust",Qty=diff,Note=note,CreatedAt=Clock.Now,CreatedBy=ctx.Current().FullName});
+    }
+
     public static void Map(WebApplication app)
     {
         // ---------- menu / stock ----------
@@ -19,8 +29,12 @@ public static class ShopApi
             if (!ctx.Can(Services.Perms.Menu)) return Forbid();
             if (string.IsNullOrWhiteSpace(req.Name))
                 return Results.Json(new { error = "اسم الصنف مطلوب" }, statusCode: 400);
-            if (req.Price is not decimal price || price <= 0)
-                return Results.Json(new { error = "السعر لازم يكون أكبر من صفر" }, statusCode: 400);
+            if (req.Price is not decimal price || !ValidPrice(price))
+                return CustomerApi.Error("السعر من قرش حتى ١٠ آلاف جنيه وبحد أقصى منزلتين عشريتين");
+            if (req.Stock is <0 or >1000000 || req.LowStockAt is <0 or >1000000)
+                return CustomerApi.Error("راجع كمية المخزون وحد التنبيه");
+            await using var tx = await db.Database.BeginTransactionAsync();
+            await ShiftApi.LockAsync(db);
 
             var max = await db.MenuItems.AnyAsync() ? await db.MenuItems.MaxAsync(m => m.SortOrder) : 0;
             var item = new MenuItem
@@ -36,6 +50,13 @@ public static class ShopApi
             };
             db.MenuItems.Add(item);
             await db.SaveChangesAsync();
+            if(item.Stock>0)
+            {
+                db.StockMoves.Add(new StockMove {MenuItemId=item.Id,ItemName=item.Name,Kind="adjust",Qty=item.Stock,
+                    Note="رصيد افتتاحي",CreatedAt=Clock.Now,CreatedBy=ctx.Current().FullName});
+                await db.SaveChangesAsync();
+            }
+            await tx.CommitAsync();
             return Results.Json(Dto.MenuItem(item));
         });
 
@@ -47,10 +68,16 @@ public static class ShopApi
             var item = await db.MenuItems.FindAsync(id);
             if (item == null) return Results.Json(new { error = "الصنف مش موجود" }, statusCode: 404);
 
+            if (req.Price is decimal proposed && !ValidPrice(proposed))
+                return CustomerApi.Error("راجع سعر الصنف وحدد منزلتين عشريتين بحد أقصى");
+            if (req.Stock is <0 or >1000000 || req.LowStockAt is <0 or >1000000)
+                return CustomerApi.Error("راجع كمية المخزون وحد التنبيه");
+            if (req.Stock.HasValue && req.ExpectedStock is int expected && item.Stock != expected)
+                return CustomerApi.Error("الكمية اتغيرت أثناء التعديل. افتح الصنف من جديد قبل الحفظ",409);
             if (!string.IsNullOrWhiteSpace(req.Name)) item.Name = req.Name!.Trim();
             if (!string.IsNullOrWhiteSpace(req.Category)) item.Category = req.Category!.Trim();
             if (req.Price is decimal price && price > 0) item.Price = Money.ToPiastres(price);
-            if (req.Stock is int stock) item.Stock = Math.Max(0, stock);
+            if (req.Stock is int stock) AdjustStock(db, item, Math.Max(0, stock), ctx, "تعديل الصنف");
             if (req.LowStockAt is int low) item.LowStockAt = Math.Max(0, low);
             if (req.Active is bool active) item.Active = active;
             if (!string.IsNullOrWhiteSpace(req.Emoji)) item.Emoji = req.Emoji!;
@@ -68,8 +95,8 @@ public static class ShopApi
             var item = await db.MenuItems.FindAsync(id);
             if (item == null) return Results.Json(new { error = "الصنف مش موجود" }, statusCode: 404);
 
-            if (req.Set is int set) item.Stock = Math.Max(0, set);
-            else if (req.Delta is int delta) item.Stock = Math.Max(0, item.Stock + delta);
+            if (req.Set is int set && set is >= 0 and <= 1000000) AdjustStock(db,item,set,ctx,"تسوية المخزون");
+            else if (req.Delta is int delta && (long)item.Stock+delta is >= 0 and <= 1000000) AdjustStock(db,item,item.Stock+delta,ctx,"تعديل الكمية");
             else return Results.Json(new { error = "حدد الكمية" }, statusCode: 400);
 
             await db.SaveChangesAsync();
@@ -91,17 +118,30 @@ public static class ShopApi
         });
 
         // ---------- invoices ----------
-        app.MapGet("/api/invoices", async (string? day, int? limit, AppDb db) =>
+        app.MapGet("/api/invoices", async (string? day, int? limit, int? beforeId, HttpContext ctx, AppDb db) =>
         {
+            if (ctx.CurrentShop() == null || !(ctx.Can(Perms.Invoices) || ctx.Can(Perms.Revenue))) return Forbid();
             var take = Math.Clamp(limit ?? 100, 1, 500);
             var q = db.Invoices.Include(i => i.Lines).AsQueryable();
+<<<<<<< Updated upstream
             if (!string.IsNullOrWhiteSpace(day)) q = q.Where(i => i.Day == day);
             var rows = await q.OrderByDescending(i => i.IssuedAt).Take(take).ToListAsync();
+=======
+            if (!string.IsNullOrWhiteSpace(day)) {
+                if (!DateOnly.TryParseExact(day,"yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.None,out var date) || date == DateOnly.MinValue || date == DateOnly.MaxValue) return Results.Json(new {error="تاريخ غير صحيح"},statusCode:400);
+                var from = ShopClock.StartOfDay(day);
+                var to = ShopClock.StartOfDay(date.AddDays(1).ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture));
+                q=q.Where(i=>i.IssuedAt>=from && i.IssuedAt<to);
+            }
+            if (beforeId is > 0) q = q.Where(i => i.Id < beforeId);
+            var rows = await q.OrderByDescending(i => i.Id).Take(take).ToListAsync();
+>>>>>>> Stashed changes
             return Results.Json(rows.Select(Dto.Invoice));
         });
 
-        app.MapGet("/api/invoices/{id:int}", async (int id, AppDb db) =>
+        app.MapGet("/api/invoices/{id:int}", async (int id, HttpContext ctx, AppDb db) =>
         {
+            if (ctx.CurrentShop() == null || !(ctx.Can(Perms.Invoices) || ctx.Can(Perms.Revenue))) return Forbid();
             var inv = await db.Invoices.Include(i => i.Lines).FirstOrDefaultAsync(i => i.Id == id);
             if (inv == null) return Results.Json(new { error = "الفاتورة مش موجودة" }, statusCode: 404);
             return Results.Json(Dto.Invoice(inv));
@@ -112,23 +152,49 @@ public static class ShopApi
         {
             var now = Clock.Now;
             var today = ShopClock.Day(now);
+<<<<<<< Updated upstream
             var invoices = await db.Invoices.Where(i => i.Day == today).ToListAsync();
+=======
+            var start = ShopClock.StartOfDay(today);
+            if (ctx.CurrentShop()==null) return Forbid();
+            var canSeeRevenue = ctx.Can(Perms.Revenue);
+            var invoices = canSeeRevenue
+                ? await db.Invoices.AsNoTracking().Where(i => i.IssuedAt >= start && i.IssuedAt <= now).ToListAsync()
+                : new List<Invoice>();
+            var open = await db.Sessions.Include(s=>s.Items).Where(s=>s.State=="running" || s.State=="paused" || s.State=="ended").ToListAsync();
+            var pending = open.Sum(s=>(long)SessionCalc.TimeCharge(s,now)+SessionCalc.ItemsTotal(s));
+>>>>>>> Stashed changes
             var devices = await db.Devices.Where(d => d.Active).ToListAsync();
-            var active = await db.Sessions.CountAsync(s => s.State == "running" || s.State == "paused" || s.State == "ended");
+            var active = open.Count(s => (s.State == "running" || s.State == "paused") && SessionCalc.Remaining(s, now) > 0);
+            var uncollected = open.Count - active;
             var alarms = await db.Alarms.CountAsync(a => a.ResolvedAt == null && !a.Acked);
             var low = await db.MenuItems.CountAsync(m => m.Active && m.Stock <= m.LowStockAt);
 
             return Results.Json(new
             {
                 day = today,
+<<<<<<< Updated upstream
                 todayTotal = Money.Egp(invoices.Sum(i => i.Total)),
                 todayTime = Money.Egp(invoices.Sum(i => i.TimeAmount)),
                 todayItems = Money.Egp(invoices.Sum(i => i.ItemsAmount)),
                 todayInvoices = invoices.Count,
                 todaySeconds = invoices.Sum(i => i.Seconds),
+=======
+                shiftOpenedAt=Clock.Iso(shift?.OpenedAt),
+                shiftDurationSeconds=shift==null?0:Math.Max(0,now-shift.OpenedAt),
+                todayTotal = !canSeeRevenue ? (decimal?)null : invoices.Sum(i => (long)i.Total)/100m,
+                todayNonDeferred = !canSeeRevenue ? (decimal?)null : invoices.Where(i=>i.PaymentMethod!="deferred").Sum(i=>(long)i.Total)/100m,
+                todayDeferred = !canSeeRevenue ? (decimal?)null : invoices.Where(i=>i.PaymentMethod=="deferred").Sum(i=>(long)i.Total)/100m,
+                outstandingSessions = pending/100m,
+                todayTime = !canSeeRevenue ? (decimal?)null : Money.Egp(invoices.Sum(i => (long)i.TimeAmount)),
+                todayItems = !canSeeRevenue ? (decimal?)null : Money.Egp(invoices.Sum(i => (long)i.ItemsAmount)),
+                todayInvoices = !canSeeRevenue ? (int?)null : invoices.Count,
+                todaySeconds = !canSeeRevenue ? (long?)null : invoices.Sum(i => (long)i.Seconds),
+>>>>>>> Stashed changes
                 activeSessions = active,
+                uncollectedSessions = uncollected,
                 devicesTotal = devices.Count,
-                devicesOnline = devices.Count(d => d.Online),
+                devicesOnline = devices.Count(d => d.Type == "billiard" || (d.IsVirtual || d.Type == "pc" ? d.Online : LanRelayApi.Connected(d, now))),
                 openAlarms = alarms,
                 lowStock = low
             });
@@ -139,26 +205,27 @@ public static class ShopApi
             if (!ctx.Can(Services.Perms.Revenue)) return Forbid();
             var span = Math.Clamp(days ?? 7, 1, 60);
             var now = Clock.Now;
-            var startDay = ShopClock.Day(now - (span - 1) * 86400L);
+            var localDay = ShopClock.Local(now).Date;
+            var startDay = localDay.AddDays(1-span).ToString("yyyy-MM-dd");
             var startUnix = ShopClock.StartOfDay(startDay);
-            var rows = await db.Invoices.Where(i => i.IssuedAt >= startUnix).ToListAsync();
+            var rows = await db.Invoices.Where(i => i.IssuedAt >= startUnix && i.IssuedAt <= now).ToListAsync();
 
-            var byDay = rows.GroupBy(i => i.Day).ToDictionary(g => g.Key, g => g.ToList());
+            var byDay = rows.GroupBy(i => ShopClock.Day(i.IssuedAt)).ToDictionary(g => g.Key, g => g.ToList());
             var series = new List<object>();
             for (var i = span - 1; i >= 0; i--)
             {
-                var unix = now - i * 86400L;
-                var day = ShopClock.Day(unix);
+                var date = localDay.AddDays(-i);
+                var day = date.ToString("yyyy-MM-dd");
                 var list = byDay.GetValueOrDefault(day) ?? new List<Invoice>();
                 series.Add(new
                 {
                     day,
-                    label = ShopClock.Local(unix).ToString("ddd d/M", new System.Globalization.CultureInfo("ar-EG")),
-                    total = Money.Egp(list.Sum(x => x.Total)),
-                    time = Money.Egp(list.Sum(x => x.TimeAmount)),
-                    items = Money.Egp(list.Sum(x => x.ItemsAmount)),
+                    label = date.ToString("ddd d/M", new System.Globalization.CultureInfo("ar-EG")),
+                    total = Money.Egp(list.Sum(x => (long)x.Total)),
+                    time = Money.Egp(list.Sum(x => (long)x.TimeAmount)),
+                    items = Money.Egp(list.Sum(x => (long)x.ItemsAmount)),
                     invoices = list.Count,
-                    seconds = list.Sum(x => x.Seconds)
+                    seconds = list.Sum(x => (long)x.Seconds)
                 });
             }
 
@@ -166,11 +233,11 @@ public static class ShopApi
             {
                 days = span,
                 series,
-                total = Money.Egp(rows.Sum(i => i.Total)),
-                time = Money.Egp(rows.Sum(i => i.TimeAmount)),
-                items = Money.Egp(rows.Sum(i => i.ItemsAmount)),
+                total = Money.Egp(rows.Sum(i => (long)i.Total)),
+                time = Money.Egp(rows.Sum(i => (long)i.TimeAmount)),
+                items = Money.Egp(rows.Sum(i => (long)i.ItemsAmount)),
                 invoices = rows.Count,
-                seconds = rows.Sum(i => i.Seconds)
+                seconds = rows.Sum(i => (long)i.Seconds)
             });
         });
 
@@ -184,8 +251,9 @@ public static class ShopApi
             return Results.Json(rows.Select(Dto.Alarm));
         });
 
-        app.MapPost("/api/alarms/{id:int}/ack", async (int id, AppDb db) =>
+        app.MapPost("/api/alarms/{id:int}/ack", async (int id, HttpContext ctx, AppDb db) =>
         {
+            if(ctx.CurrentShop()==null || !ctx.Can(Perms.Sessions)) return Forbid();
             var a = await db.Alarms.FindAsync(id);
             if (a == null) return Results.Json(new { error = "التنبيه مش موجود" }, statusCode: 404);
             a.Acked = true;
@@ -193,8 +261,9 @@ public static class ShopApi
             return Results.Json(Dto.Alarm(a));
         });
 
-        app.MapPost("/api/alarms/{id:int}/resolve", async (int id, AppDb db) =>
+        app.MapPost("/api/alarms/{id:int}/resolve", async (int id, HttpContext ctx, AppDb db) =>
         {
+            if(ctx.CurrentShop()==null || !ctx.IsOwner()) return Forbid();
             var a = await db.Alarms.FindAsync(id);
             if (a == null) return Results.Json(new { error = "التنبيه مش موجود" }, statusCode: 404);
             a.Acked = true;

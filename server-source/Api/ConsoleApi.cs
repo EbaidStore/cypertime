@@ -10,13 +10,14 @@ public static class ConsoleApi
     {
         app.MapGet("/api/health", () => Results.Json(new
         {
-            ok = true,
+            ok = CyberCafe.Api.BootStatus.DbOk,
             service = "cybercafe",
-            version = "1.0.0",
+            version = "1.8.1",
+            staffJoinRevision = AuthApi.StaffJoinRevision,
             time = Clock.Now,
             dbOk = CyberCafe.Api.BootStatus.DbOk,
-            dbError = CyberCafe.Api.BootStatus.DbError
-        }));
+            dbError = CyberCafe.Api.BootStatus.DbOk ? null : "Database initialization failed; see server log"
+        },statusCode: CyberCafe.Api.BootStatus.DbOk ? 200 : 503));
 
         // Latest app version for a platform (android/windows). Anonymous: every client checks on startup.
         app.MapGet("/api/app/version", async (string? platform, AppDb db) =>

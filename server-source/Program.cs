@@ -239,6 +239,18 @@ ctp.Mappings[".zip"] = "application/zip";
 ctp.Mappings[".exe"] = "application/octet-stream";
 ctp.Mappings[".msi"] = "application/octet-stream";
 app.UseStaticFiles(new StaticFileOptions { ContentTypeProvider = ctp });
+// Never accept partial writes after an unsuccessful schema upgrade.
+app.Use(async (ctx,next) =>
+{
+    if(!CyberCafe.Api.BootStatus.DbOk && (ctx.Request.Path.StartsWithSegments("/api") || ctx.Request.Path.StartsWithSegments("/console")) && ctx.Request.Path.Value != "/api/health")
+    {
+        ctx.Response.StatusCode=503;
+        await ctx.Response.WriteAsJsonAsync(new {error="قاعدة البيانات غير جاهزة؛ راجع سجل السيرفر"});
+        return;
+    }
+    await next();
+});
+app.Use(Idem.HandleConflictAsync);
 app.UseMiddleware<AuthMiddleware>();
 
 AuthApi.Map(app);

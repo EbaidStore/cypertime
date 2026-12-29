@@ -26,9 +26,11 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   int filter = 0;
   bool pictureLayout = false;
   final Set<dynamic> _starting = {};
+  final Set<int> _extending = {};
+  bool _deviceDialogOpen = false;
   Map<String, dynamic>? summary;
   final storage = const FlutterSecureStorage();
-  late final syncCache = SyncCache(storage);
+  SyncCache syncCache = SyncCache(const FlutterSecureStorage());
   // Offline-first: one controller holds the persistent op-queue + online/pending/failed state,
   // shared by every screen so mutations survive the local server being unreachable and replay
   // in order (idempotent) when it returns. The status banner listens to its notifiers.
@@ -61,7 +63,6 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    unawaited(syncCache.load());
     unawaited(restoreLayout());
     // Surface how many offline ops are waiting/failed as soon as the app opens.
     unawaited(sync.refreshCounts());
@@ -223,8 +224,25 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     );
   }
 
+<<<<<<< Updated upstream
   // Local-agent reporter: probe each real PS console on the shop LAN and tell the cloud which ones
   // are alive, so the dashboard shows "connected" even though the console only talks locally.
+=======
+  bool _online(Map row) => row['online'] == true;
+  bool _playing(Map row, bool old) {
+    final s = row['session'];
+    if (s is! Map || !(s['state']=='running' || s['state']=='paused')) return false;
+    final drift = s['state']=='running' && s['_local']!=true ? boardDrift(old,s) : 0;
+    return ((s['remainingSeconds'] as num?) ?? 0) > drift;
+  }
+
+  final String _relayInstance = (() {
+    final random = math.Random.secure();
+    String hex(int n) => List.generate(n, (_) => random.nextInt(16).toRadixString(16)).join();
+    return '${hex(8)}-${hex(4)}-4${hex(3)}-8${hex(3)}-${hex(12)}';
+  })();
+
+>>>>>>> Stashed changes
   Future<void> reportLocalStatus() async {
     if (kIsWeb) return;
     final client = api;
@@ -351,9 +369,6 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         server.text,
         allowLocalHttp: allowLocalHttp,
       );
-      unawaited(
-        locator.remember(origin.toString().replaceAll(RegExp(r'/$'), '')),
-      );
       final res =
           await widget
                   .apiFactory(origin)
@@ -379,6 +394,8 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
           user['role'] != 'cashier' &&
           user['role'] != 'platform')
         throw const FormatException('استخدم حساب صاحب محل أو استاف');
+      await locator.remember(origin.toString().replaceAll(RegExp(r'/$'), ''));
+      if (!mounted) return;
       password.clear();
       setState(() {
         api = widget.apiFactory(origin, token: res['token'] as String);
@@ -432,6 +449,16 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() {
       ++generation;
+<<<<<<< Updated upstream
+=======
+      _localSess.clear();
+      _localInvoices.clear();
+      _localKey = null;
+      _relayRows=[]; _relayRowsGeneration=-1;
+      _retiredSync.add(sync);
+      _syncScope="unbound";
+      sync=_newSync(_syncScope);
+>>>>>>> Stashed changes
       api = null;
       profile = null;
       devices = [];
@@ -481,6 +508,19 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
       } catch (_) {}
       if (!mounted || generation != guard) return;
       final now = DateTime.now();
+<<<<<<< Updated upstream
+=======
+      final scope = '${client.origin}:${(me['shop'] as Map?)?['id']}:${(me['user'] as Map?)?['id']}';
+      if (scope != _syncScope) {
+        _retiredSync.add(sync);
+        _syncScope = scope;
+        sync = _newSync(scope);
+        syncCache = SyncCache(storage, scope: scope);
+        await syncCache.load();
+        if (!mounted || generation != guard) return;
+        unawaited(sync.refreshCounts());
+      }
+>>>>>>> Stashed changes
       setState(() {
         summary = stats;
         license = lic;
@@ -499,6 +539,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
       // Keep the offline mirror (devices, café menu, settings, customers) warm for when the net drops.
       unawaited(syncCache.pull(client));
       // Cache only fields this preview displays; never store payload tokens or billing records.
+      if (revision != boardRevision) return;
       final snapshot = rows
           .map(
             (r) => {
@@ -526,7 +567,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
             'origin': client.origin.toString(),
             'token': client.token,
             'profile': {
-              'user': {'role': (me['user'] as Map)['role']},
+              'user': {'role': (me['user'] as Map)['role'], 'id': (me['user'] as Map)['id']},
               'shop': {
                 for (final key in ['name', 'expiresAt'])
                   key: (me['shop'] as Map)[key],
@@ -545,8 +586,10 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
       if (e is ApiError && (e.status == 401 || e.status == 403)) {
         await clear(reason: e.message);
       } else {
+        sync.markOffline();
         // Offline / server unreachable: fall back to the local mirror so the board still shows.
-        if (devices.isEmpty && syncCache.deviceList.isNotEmpty) {
+        final scope = '${client.origin}:${(profile?['shop'] as Map?)?['id']}:${(profile?['user'] as Map?)?['id']}';
+        if (scope==_syncScope && devices.isEmpty && syncCache.deviceList.isNotEmpty) {
           setState(() => devices = syncCache.deviceList);
         }
         setState(() {
@@ -981,14 +1024,18 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final session = row['session'] as Map?;
     final running = session?['state'] == 'running';
     final original = (session?['remainingSeconds'] as num?)?.toInt() ?? 0;
+<<<<<<< Updated upstream
     final elapsed = running ? boardDrift(old) : 0;
+=======
+    final elapsed = running && session?['_local'] != true ? boardDrift(old,session) : 0;
+>>>>>>> Stashed changes
     final secs = (original - elapsed).clamp(0, 999999).toInt();
     final offline = row['online'] != true;
     final openTime = session?['openTime'] == true;
     final critical = running && !openTime && secs <= 60;
     final low = running && !openTime && secs <= 300;
-    final ended = session?['state'] == 'ended';
-    final label = offline
+    final ended = session?['state'] == 'ended' || (running && secs == 0);
+    final label = ended ? 'بانتظار التحصيل' : offline
         ? 'غير متصل'
         : switch (session?['state']) {
             'running' =>
@@ -1027,7 +1074,11 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   }
 
   Future<void> quickExtend(int id, int minutes) async {
-    final res = await call('/api/sessions/$id/extend', {'minutes': minutes});
+    if (!_extending.add(id)) return;
+    Map<String,dynamic>? res;
+    try {
+      res = await call('/api/sessions/$id/extend', {'minutes': minutes, 'requestId':sync.queue.newRequestId()});
+    } finally { _extending.remove(id); }
     if (res != null) snack('زوّدت $minutes دقيقة');
   }
 
@@ -1050,19 +1101,32 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         age == null ||
         age.isNegative ||
         age > const Duration(hours: 12) ||
-        !validCachedSubscription(profile, now);
+        (stale && !validCachedSubscription(profile, now));
     final old = expired || stale || (age) > const Duration(seconds: 25);
     final shown = expired ? <Map<String, dynamic>>[] : devices;
+<<<<<<< Updated upstream
     final online = shown.where((d) => d['online'] == true).length;
     final offline = shown.where((d) => d['online'] != true).length;
     final active = shown.where((d) => d['session'] != null).length;
+=======
+    final online = shown.where(_online).length;
+    final offline = shown.where((d) => !_online(d)).length;
+    final active = shown.where((d) => _playing(d,old)).length;
+>>>>>>> Stashed changes
     final free = shown
         .where((d) => d['online'] == true && d['session'] == null)
         .length;
     final filtered = shown.where((d) => switch (filter) {
+<<<<<<< Updated upstream
       1 => d['online'] == true && d['session'] != null,
       2 => d['online'] == true && d['session'] == null,
       3 => d['online'] != true,
+=======
+      1 => _playing(d,old),
+      4 => d['session'] != null && !_playing(d,old),
+      2 => _online(d) && d['session'] == null,
+      3 => !_online(d),
+>>>>>>> Stashed changes
       _ => true,
     }).toList();
     final stats = old ? null : summary;
@@ -1276,12 +1340,26 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         const SizedBox(width: 12),
         cell(Icons.sports_esports_outlined, 'شغّالة دلوقتي', '$active', 0),
         const SizedBox(width: 12),
+<<<<<<< Updated upstream
         cell(
           Icons.account_balance_wallet_outlined,
           'إيراد النهاردة',
           stats == null ? '—' : egpLabel(stats['todayTotal']),
           1,
         ),
+=======
+        if (hasPermission('revenue')) ...[
+          cell(
+            Icons.account_balance_wallet_outlined,
+            'فواتير النهاردة',
+            stats?['todayTotal'] == null ? '—' : egpLabel(stats!['todayTotal']),
+            1,
+          ),
+          const SizedBox(width:12),
+        ],
+        cell(Icons.pending_actions_outlined, 'غير محصل',stats==null?'—':egpLabel(stats['outstandingSessions']),2),
+        if(!isOwner) ...[const SizedBox(width:12), cell(Icons.schedule,'مدة ورديتي',shiftClock,0)],
+>>>>>>> Stashed changes
       ],
     );
   }
@@ -1307,8 +1385,12 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     ],
   );
 
-  int boardDrift(bool old) => old || validatedAt == null ? 0 :
-      DateTime.now().difference(validatedAt!).inSeconds.clamp(0, 300).toInt();
+  int boardDrift(bool old, [Map? session]) {
+    if(old) return 0;
+    final sample = session?['_sampleAtMs'];
+    final at = sample is int ? DateTime.fromMillisecondsSinceEpoch(sample) : validatedAt;
+    return at == null ? 0 : DateTime.now().difference(at).inSeconds.clamp(0, 300).toInt();
+  }
 
   Widget consoleToolbar(ColorScheme colors) {
     return Row(
@@ -1322,7 +1404,8 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
           ),
         ),
         const SizedBox(width: 16),
-        for (final (i, label) in ['الكل', 'شغال', 'متاح', 'غير متصل'].indexed)
+        Expanded(child:SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(children:[
+        for (final (i, label) in ['الكل', 'شغال', 'متاح', 'غير متصل', 'بانتظار التحصيل'].indexed)
           Padding(
             padding: const EdgeInsetsDirectional.only(end: 6),
             child: ChoiceChip(
@@ -1333,7 +1416,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
               onSelected: (_) => setState(() => filter = i),
             ),
           ),
-        const Spacer(),
+        ]))),
         layoutPicker(),
         OutlinedButton.icon(
           onPressed: refreshing ? null : refresh,
@@ -1413,9 +1496,16 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final canStart = row['online'] == true || row['isVirtual'] == true;
     final sid = (session?['id'] as num?)?.toInt();
     final openTime = session?['openTime'] == true;
+<<<<<<< Updated upstream
     final bill = liveSession(session, boardDrift(old));
     // Active (running/ending) cards glow in their status colour; idle/offline stay calm.
     final lively = session != null && row['online'] == true;
+=======
+    final bill = liveSession(session, session?['_local'] == true ? 0 : boardDrift(old,session));
+    // Active (running/ending) cards glow in their status colour; idle/offline stay calm.
+    final lively = session != null && _online(row);
+    final onTap = deviceCardAction(row, old);
+>>>>>>> Stashed changes
     return Container(
       decoration: BoxDecoration(
         color: Theme.of(context).cardTheme.color,
@@ -1436,151 +1526,99 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
               ]
             : null,
       ),
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              iconChip(
-                colors,
-                deviceIcon(row['type']),
-                tone: st.tone,
-                size: 36,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                    Text(
-                      typeLabel,
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: colors.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
-                decoration: BoxDecoration(
-                  color: accent,
-                  borderRadius: BorderRadius.circular(20),
-                  boxShadow: lively && dark
-                      ? [
-                          BoxShadow(
-                            color: accent.withValues(alpha: .5),
-                            blurRadius: 12,
-                            spreadRadius: -2,
-                          ),
-                        ]
-                      : null,
-                ),
-                child: Text(
-                  st.label,
-                  style: TextStyle(
-                    color: dark ? const Color(0xff07122b) : Colors.white,
-                    fontSize: 11,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          if (pictureLayout) DeviceArtwork(type: row['type']?.toString()),
-          const SizedBox(height: 16),
-          Center(
-            child: RingClock(
-              seconds: session == null ? null : openTime ? bill.elapsed : bill.remaining,
-              fraction: session == null
-                  ? (st.idle ? 1 : 0)
-                  : openTime
-                  ? 1
-                  : (() {
-                      final planned =
-                          (session['plannedMinutes'] as num?)?.toDouble() ?? 0;
-                      return planned > 0 ? (st.secs / (planned * 60)) : 0.0;
-                    }()),
-              tone: st.tone,
-              diameter: 128,
-              centerText: session == null
-                  ? (st.idle ? 'متاح' : 'مش متصل')
-                  : null,
-              label: openTime ? 'وقت مفتوح' : null,
-            ),
-          ),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Text(
-                'سعر الساعة ${egpLabel(session?['rate'] ?? row['hourlyRate'])}',
-                style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
-              ),
-              const Spacer(),
-              if (session != null)
-                Text(
-                  egpLabel(bill.total),
-                  style: TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.bold,
-                    color: colors.onSurface,
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          if (session == null)
-            SizedBox(
-              height: 46,
-              child: FilledButton.icon(
-                onPressed: canStart && !old && !_starting.contains(row['id']) ? () => startSession(row) : null,
-                icon: const Icon(Icons.play_arrow_rounded, size: 22),
-                label: Text(
-                  canStart ? 'ابدأ جلسة' : 'مش متصل',
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                style: FilledButton.styleFrom(
-                  backgroundColor: canStart
-                      ? tints(colors, 5).$1
-                      : null,
-                  foregroundColor: const Color(0xff07122b),
-                ),
-              ),
-            )
-          else
-            Row(
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          key: ValueKey('device-card-${row['id']}'),
+          borderRadius: BorderRadius.circular(18),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Expanded(
-                  child: SizedBox(
-                    height: 46,
-                    child: FilledButton.icon(
-                      onPressed: () => showSession(row, name),
-                      icon: const Icon(Icons.point_of_sale, size: 19),
-                      label: const Text(
-                        'إنهاء وتحصيل',
+                Row(
+                  children: [
+                    iconChip(
+                      colors,
+                      deviceIcon(row['type']),
+                      tone: st.tone,
+                      size: 36,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          Text(
+                            typeLabel,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: accent,
+                        borderRadius: BorderRadius.circular(20),
+                        boxShadow: lively && dark
+                            ? [
+                                BoxShadow(
+                                  color: accent.withValues(alpha: .5),
+                                  blurRadius: 12,
+                                  spreadRadius: -2,
+                                ),
+                              ]
+                            : null,
+                      ),
+                      child: Text(
+                        st.label,
                         style: TextStyle(
-                          fontSize: 14,
+                          color: dark ? const Color(0xff07122b) : Colors.white,
+                          fontSize: 11,
                           fontWeight: FontWeight.bold,
                         ),
                       ),
                     ),
+                  ],
+                ),
+                if (pictureLayout) DeviceArtwork(type: row['type']?.toString()),
+                const SizedBox(height: 16),
+                Center(
+                  child: RingClock(
+                    seconds: session == null ? null : openTime ? bill.elapsed : bill.remaining,
+                    fraction: session == null
+                        ? (st.idle ? 1 : 0)
+                        : openTime
+                        ? 1
+                        : (() {
+                            final planned =
+                                (session['plannedMinutes'] as num?)?.toDouble() ?? 0;
+                            return planned > 0 ? (st.secs / (planned * 60)) : 0.0;
+                          }()),
+                    tone: st.tone,
+                    diameter: 128,
+                    centerText: session == null
+                        ? (st.idle ? 'متاح' : 'مش متصل')
+                        : null,
+                    label: openTime ? 'وقت مفتوح' : null,
                   ),
                 ),
+<<<<<<< Updated upstream
                 const SizedBox(width: 8),
                 SizedBox(
                   height: 46,
@@ -1588,16 +1626,94 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                     onPressed: sid == null ? null : () => quickExtend(sid, 15),
                     style: OutlinedButton.styleFrom(
                       padding: const EdgeInsets.symmetric(horizontal: 12),
+=======
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '${session == null ? 'سعر الساعة' : (session['playLabel'] ?? 'عادي') == 'عادي' ? 'سنجل' : session['playLabel']} · ${egpLabel(session?['rate'] ?? row['hourlyRate'])}',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
+                      ),
+>>>>>>> Stashed changes
                     ),
-                    child: const Text(
-                      '+15 د',
-                      style: TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                  ),
+                    const SizedBox(width: 8),
+                    if (session != null)
+                      Text(
+                        egpLabel(bill.total),
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.bold,
+                          color: colors.onSurface,
+                        ),
+                      ),
+                  ],
                 ),
+                const SizedBox(height: 14),
+                if (session == null)
+                  SizedBox(
+                    height: 46,
+                    child: FilledButton.icon(
+                      onPressed: canStart && !old && !_starting.contains(row['id']) ? () => startSession(row) : null,
+                      icon: const Icon(Icons.play_arrow_rounded, size: 22),
+                      label: Text(
+                        canStart ? 'ابدأ جلسة' : 'مش متصل',
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: canStart
+                            ? tints(colors, 5).$1
+                            : null,
+                        foregroundColor: const Color(0xff07122b),
+                      ),
+                    ),
+                  )
+                else
+                  Row(
+                    children: [
+                      Expanded(
+                        child: SizedBox(
+                          height: 46,
+                          child: FilledButton.icon(
+                            onPressed: () => showSession(row, name),
+                            icon: const Icon(Icons.point_of_sale, size: 19),
+                            label: const Text(
+                              'إدارة الجلسة',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        height: 46,
+                        child: OutlinedButton(
+                          onPressed: sid == null || sid <= 0 || old || openTime ||
+                                  (session?['state'] != 'running' && session?['state'] != 'paused')
+                              ? null : () => quickExtend(sid, 15),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                          ),
+                          child: const Text(
+                            '+15 د',
+                            style: TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
               ],
             ),
-        ],
+          ),
+        ),
       ),
     );
   }
@@ -1610,9 +1726,10 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         age == null ||
         age.isNegative ||
         age > const Duration(hours: 12) ||
-        !validCachedSubscription(profile, now);
+        (stale && !validCachedSubscription(profile, now));
     final old = expired || stale || age > const Duration(seconds: 25);
     final shown = expired ? <Map<String, dynamic>>[] : devices;
+<<<<<<< Updated upstream
     final online = shown.where((d) => d['online'] == true).length;
     final active = shown.where((d) => d['session'] != null).length;
     final filtered = shown
@@ -1621,6 +1738,17 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
             1 => d['online'] == true && d['session'] != null,
             2 => d['online'] == true && d['session'] == null,
             3 => d['online'] != true,
+=======
+    final online = shown.where(_online).length;
+    final active = shown.where((d) => _playing(d,old)).length;
+    final filtered = shown
+        .where(
+          (d) => switch (filter) {
+            1 => _playing(d,old),
+            4 => d['session'] != null && !_playing(d,old),
+            2 => _online(d) && d['session'] == null,
+            3 => !_online(d),
+>>>>>>> Stashed changes
             _ => true,
           },
         )
@@ -1706,11 +1834,16 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
             ),
           if (!old)
             statsGrid([
-              stat(
+              if (hasPermission('revenue')) stat(
                 colors,
                 Icons.account_balance_wallet_outlined,
+<<<<<<< Updated upstream
                 stats == null ? '—' : egpLabel(stats['todayTotal']),
                 'إيراد اليوم',
+=======
+                stats?['todayTotal'] == null ? '—' : egpLabel(stats!['todayTotal']),
+                'فواتير اليوم (إيراد مسجل)',
+>>>>>>> Stashed changes
               ),
               stat(
                 colors,
@@ -1770,6 +1903,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                   'شغال',
                   'متاح',
                   'غير متصل',
+                  'بانتظار التحصيل',
                 ].indexed)
                   Padding(
                     padding: const EdgeInsetsDirectional.only(end: 6),
@@ -2278,16 +2412,22 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final session = row['session'] as Map?;
     final running = session?['state'] == 'running';
     final original = (session?['remainingSeconds'] as num?)?.toInt() ?? 0;
+<<<<<<< Updated upstream
     final elapsed = running ? boardDrift(old) : 0;
     final secs = (original - elapsed).clamp(0, 999999);
     final bill = liveSession(session, boardDrift(old));
+=======
+    final elapsed = running && session?['_local'] != true ? boardDrift(old,session) : 0;
+    final secs = (original - elapsed).clamp(0, 999999);
+    final bill = liveSession(session, session?['_local'] == true ? 0 : boardDrift(old,session));
+>>>>>>> Stashed changes
     final secsInt = bill.remaining;
     final offline = row['online'] != true;
     final openTime = session?['openTime'] == true;
     // Low-time warning tiers (ignored for open-time sessions, which have no end).
     final critical = running && !openTime && secsInt <= 60;
     final low = running && !openTime && secsInt <= 300;
-    final state = offline
+    final state = (session?['state']=='ended' || (running && secsInt==0)) ? 'بانتظار التحصيل' : offline
         ? 'غير متصل'
         : switch (session?['state']) {
             'running' =>
@@ -2323,9 +2463,10 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final canStart = row['online'] == true || row['isVirtual'] == true;
     final pads = (row['controllers'] as num?)?.toInt();
     final meta = [
-      if (session?['playLabel'] is String && session!['playLabel'] != 'عادي')
-        session['playLabel'] as String,
+      if (session != null)
+        (session['playLabel'] ?? 'عادي') == 'عادي' ? 'سنجل' : session['playLabel'].toString(),
       if (pads != null && pads > 0) '🎮×$pads',
+      if(row['controlPending']==true) 'في انتظار تأكيد اللعب',
       if (session?['openTime'] == true)
         'وقت مفتوح'
       else if (planned != null)
@@ -2336,121 +2477,138 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     return Card(
       margin: EdgeInsets.zero,
       clipBehavior: Clip.antiAlias,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          border: BorderDirectional(start: BorderSide(color: accent, width: 4)),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.all(10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  iconChip(
-                    colors,
-                    Icons.sports_esports_outlined,
-                    tone: tone,
-                    size: 30,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.bold,
+      child: InkWell(
+        key: ValueKey('device-card-${row['id']}'),
+        onTap: deviceCardAction(row, old),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            border: BorderDirectional(start: BorderSide(color: accent, width: 4)),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    iconChip(
+                      colors,
+                      Icons.sports_esports_outlined,
+                      tone: tone,
+                      size: 30,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
-                        ),
-                        Text(
-                          typeLabel,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 10),
-                        ),
-                      ],
+                          Text(
+                            typeLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 10),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                if (pictureLayout) DeviceArtwork(type: row['type']?.toString()),
+                const SizedBox(height: 6),
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: pill(
+                    colors,
+                    old ? 'آخر حالة: $state' : state,
+                    tone,
+                    dense: true,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Center(
+                  child: CountdownTiles(
+                    seconds: session == null ? null : openTime ? bill.elapsed : secsInt,
+                    size: 52,
+                    tone: session == null ? 5 : tone,
+                  ),
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  session == null
+                      ? 'جاهز لبداية جلسة'
+                      : old
+                      ? 'وقت آخر تحديث'
+                      : openTime ? 'الوقت المستهلك' : 'باقي من الوقت',
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 10),
+                ),
+                const SizedBox(height: 7),
+                if (!openTime) LinearProgressIndicator(
+                  value: progress,
+                  minHeight: 5,
+                  borderRadius: BorderRadius.circular(10),
+                  color: accent,
+                ),
+                const SizedBox(height: 7),
+                Text(
+                  meta,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 10),
+                ),
+                const SizedBox(height: 7),
+                if (session != null) Text(egpLabel(bill.total), textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.bold)),
+                if (session != null)
+                  OutlinedButton(
+                    onPressed: () => showSession(row, name),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: compactButtonSize,
+                      padding: compactButtonPadding,
+                    ),
+                    child: const Text('تفاصيل الجلسة', style: compactButtonText),
+                  )
+                else
+                  FilledButton(
+                    onPressed: canStart && !old && !_starting.contains(row['id']) ? () => startSession(row) : null,
+                    style: FilledButton.styleFrom(
+                      minimumSize: compactButtonSize,
+                      padding: compactButtonPadding,
+                    ),
+                    child: Text(
+                      canStart ? 'ابدأ جلسة' : 'مش متصل',
+                      style: compactButtonText,
                     ),
                   ),
-                ],
-              ),
-              if (pictureLayout) DeviceArtwork(type: row['type']?.toString()),
-              const SizedBox(height: 6),
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: pill(
-                  colors,
-                  old ? 'آخر حالة: $state' : state,
-                  tone,
-                  dense: true,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Center(
-                child: CountdownTiles(
-                  seconds: session == null ? null : openTime ? bill.elapsed : secsInt,
-                  size: 52,
-                  tone: session == null ? 5 : tone,
-                ),
-              ),
-              const SizedBox(height: 5),
-              Text(
-                session == null
-                    ? 'جاهز لبداية جلسة'
-                    : old
-                    ? 'وقت آخر تحديث'
-                    : openTime ? 'الوقت المستهلك' : 'باقي من الوقت',
-                textAlign: TextAlign.center,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 10),
-              ),
-              const SizedBox(height: 7),
-              if (!openTime) LinearProgressIndicator(
-                value: progress,
-                minHeight: 5,
-                borderRadius: BorderRadius.circular(10),
-                color: accent,
-              ),
-              const SizedBox(height: 7),
-              Text(
-                meta,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 10),
-              ),
-              const SizedBox(height: 7),
-              if (session != null) Text(egpLabel(bill.total), textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.bold)),
-              if (session != null)
-                OutlinedButton(
-                  onPressed: () => showSession(row, name),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: compactButtonSize,
-                    padding: compactButtonPadding,
-                  ),
-                  child: const Text('تفاصيل الجلسة', style: compactButtonText),
-                )
-              else
-                FilledButton(
-                  onPressed: canStart && !old && !_starting.contains(row['id']) ? () => startSession(row) : null,
-                  style: FilledButton.styleFrom(
-                    minimumSize: compactButtonSize,
-                    padding: compactButtonPadding,
-                  ),
-                  child: Text(
-                    canStart ? 'ابدأ جلسة' : 'مش متصل',
-                    style: compactButtonText,
-                  ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
     );
+  }
+
+  // Card taps only open a form/sheet. No tap can start or charge a session directly.
+  VoidCallback? deviceCardAction(Map<String, dynamic> row, bool old) {
+    final session = row['session'] as Map?;
+    if (session != null) {
+      final id = (session['id'] as num?)?.toInt();
+      if (id == null || id <= 0) return null;
+      return () => showSession(row, row['name']?.toString() ?? 'جهاز');
+    }
+    if (old || _starting.contains(row['id']) ||
+        (row['online'] != true && row['isVirtual'] != true)) return null;
+    return () => startSession(row);
   }
 
   bool hasPermission(String permission) =>
@@ -2479,9 +2637,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final client = api;
     if (client == null) return null;
     try {
-      // Route through the offline queue: if the local server is unreachable the op is
-      // persisted (not lost) and replayed in order when it returns; the server dedupes by
-      // requestId so a replay can never double-charge or double-start.
+      // Time and billing operations require an authoritative server response.
       final res =
           await sync.mutate(client, path, body: body, method: method, label: path, queueWhenOffline: false);
       unawaited(refresh());
@@ -2496,28 +2652,44 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   }
 
   Future<void> startSession(Map<String, dynamic> row) async {
-    final request = await showModalBottomSheet<Map<String, dynamic>>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Theme.of(context).cardTheme.color,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
-      builder: (_) => StartSessionSheet(device: row, canSetRate: isOwner),
-    );
-    if (request == null || !mounted) return;
+    if (_deviceDialogOpen || _starting.contains(row['id'])) return;
+    final initiatingClient = api;
+    _deviceDialogOpen = true;
+    Map<String, dynamic>? request;
+    try {
+      request = await showModalBottomSheet<Map<String, dynamic>>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Theme.of(context).cardTheme.color,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+        ),
+        builder: (_) => StartSessionSheet(device: row, canSetRate: isOwner),
+      );
+    } finally {
+      _deviceDialogOpen = false;
+    }
+    if (request == null || !mounted || initiatingClient != api) return;
     if (_starting.contains(row['id'])) return;
     setState(() => _starting.add(row['id']));
     try {
       final res = await call('/api/devices/${row['id']}/session', request);
+<<<<<<< Updated upstream
       if (res != null && res['id'] != null) {
+=======
+      if (mounted && initiatingClient == api && res != null && res['id'] != null) {
+        unawaited(reportLocalStatus());
+>>>>>>> Stashed changes
         if (mounted) setState(() {
           boardRevision++;
+          final fresh = {...res, '_sampleAtMs':DateTime.now().millisecondsSinceEpoch};
           for (final d in devices) {
-            if (d['id'] == row['id']) d['session'] = res;
+            if (d['id'] == row['id']) d['session'] = fresh;
           }
         });
-        snack('بدأت الجلسة على ${row['name'] ?? 'الجهاز'}');
+        snack(row['relay']==true
+            ? 'بدأ الحساب على ${row['name']}. راجع تأكيد الجهاز من الكارت.'
+            : 'بدأت الجلسة على ${row['name'] ?? 'الجهاز'}');
       }
     } finally {
       if (mounted) setState(() => _starting.remove(row['id']));
@@ -2527,6 +2699,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   Future<void> showSession(Map<String, dynamic> row, String name) async {
     final client = api;
     final id = ((row['session'] as Map?)?['id'] as num?)?.toInt();
+<<<<<<< Updated upstream
     if (client == null || id == null || id <= 0) return;
     final changed = await showModalBottomSheet<bool>(
       context: context,
@@ -2544,5 +2717,33 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
       ),
     );
     if (changed == true) unawaited(refresh());
+=======
+    if (_deviceDialogOpen || client == null || id == null || id <= 0) return;
+    _deviceDialogOpen = true;
+    try {
+      await showModalBottomSheet<bool>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Theme.of(context).cardTheme.color,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+        ),
+        builder: (_) => SessionSheet(
+          api: client,
+          sessionId: id,
+          deviceName: name,
+          isOwner: isOwner,
+          sync: sync,
+        ),
+      );
+    } finally {
+      _deviceDialogOpen = false;
+      // Back, outside-tap and swipe dismissal must also refresh the shared board.
+      if (mounted && api == client) {
+        unawaited(reportLocalStatus());
+        unawaited(refresh());
+      }
+    }
+>>>>>>> Stashed changes
   }
 }

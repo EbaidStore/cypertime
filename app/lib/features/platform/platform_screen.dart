@@ -210,11 +210,35 @@ class _PlatformAdminScreenState extends State<PlatformAdminScreen> {
     }
   }
 
+  Future<void> recordCodePayment(Map<String, dynamic> c) async {
+    if (busy) return;
+    final confirmed = await showDialog<bool>(context: context,builder:(ctx)=>AlertDialog(
+      title: const Text('تأكيد التحصيل'),
+      content: Text('هل تم استلام ${egpLabel(c['price'])} فعليًا؟'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('رجوع')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('تم التحصيل'))],
+    ));
+    if(confirmed!=true || !mounted) return;
+    setState(()=>busy=true);
+    try {
+      await widget.api.request('/api/platform/codes/${c['id']}/payment',body:{});
+      await loadCodes(); await _refreshSummary(); snack('تم تسجيل المبلغ');
+    } catch(e) { snack(e is ApiError ? e.message : 'تعذر التحصيل'); }
+    finally { if(mounted) setState(()=>busy=false); }
+  }
+
   Future<void> revokeCode(Map<String, dynamic> c) async {
     if (busy) return;
+    final confirmed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title: const Text('إلغاء الكود'),
+      content: Text(c['paid']==true ? 'لا تؤكد إلا بعد رد المبلغ للعميل فعليًا.' : 'هل تريد إلغاء الكود؟'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('رجوع')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:Text(c['paid']==true?'تم رد المبلغ وإلغاء الكود':'إلغاء الكود'))],
+    ));
+    if(confirmed!=true || !mounted) return;
     setState(() => busy = true);
     try {
-      await widget.api.request('/api/platform/codes/${c['id']}/revoke', body: {});
+      await widget.api.request('/api/platform/codes/${c['id']}/revoke', body: {'refunded': c['paid']==true});
       snack('الكود اتلغى');
       await loadCodes();
       await _refreshSummary();
@@ -755,8 +779,11 @@ class _PlatformAdminScreenState extends State<PlatformAdminScreen> {
                 _chipInfo(colors, 'الخطة', '${_planName(c['tier'])} · ${c['plan'] == 'yearly' ? 'سنوي' : 'شهري'}'),
                 _chipInfo(colors, 'المدة', '${c['days'] ?? '—'} يوم'),
                 _chipInfo(colors, 'السعر', egpLabel(c['price'])),
+                _chipInfo(colors,'التحصيل',c['paid']==true?'مدفوع':(c['price'] as num? ?? 0)>0?'غير محصل':'مجاني'),
               ],
             ),
+            if (state!='revoked' && c['paid']!=true && (c['price'] as num? ?? 0)>0)
+              TextButton.icon(onPressed:busy?null:()=>recordCodePayment(c),icon:const Icon(Icons.payments_outlined),label:const Text('تسجيل التحصيل')),
             if (state == 'unused') ...[
               const SizedBox(height: 10),
               Align(
@@ -820,6 +847,7 @@ class _GenerateCodeSheetState extends State<GenerateCodeSheet> {
   bool busy = false;
   String? error;
   String? generated;
+  bool paid = false;
 
   @override
   void initState() {
@@ -842,11 +870,16 @@ class _GenerateCodeSheetState extends State<GenerateCodeSheet> {
   void syncPrice() {
     final p = plan ?? const <String, dynamic>{};
     final value = billing == 'yearly' ? p['yearly'] : p['monthly'];
-    if (value is num) price.text = value.toStringAsFixed(0);
+    price.text = value is num ? value.toStringAsFixed(2) : '';
   }
 
   Future<void> generate() async {
     if (busy) return;
+    final amount = parseMoneyInput(price.text);
+    if (amount == null || (paid && amount == 0)) {
+      setState(() => error = 'راجع سعر الاشتراك. الكود المجاني لا يُسجل كمدفوع.');
+      return;
+    }
     setState(() {
       busy = true;
       error = null;
@@ -858,8 +891,8 @@ class _GenerateCodeSheetState extends State<GenerateCodeSheet> {
           'shopId': shopId,
           'tier': tier,
           'plan': billing,
-          if (double.tryParse(price.text.trim()) != null)
-            'price': double.parse(price.text.trim()),
+          'paid': paid,
+          'price': amount,
           if (note.text.trim().isNotEmpty) 'note': note.text.trim(),
         },
       ) as Map<String, dynamic>;
@@ -958,6 +991,8 @@ class _GenerateCodeSheetState extends State<GenerateCodeSheet> {
                         border: OutlineInputBorder(),
                       ),
                     ),
+                    CheckboxListTile(value:paid,onChanged:busy?null:(v)=>setState(()=>paid=v==true),
+                      title:const Text('تم تحصيل المبلغ فعليًا'),contentPadding:EdgeInsets.zero),
                     const SizedBox(height: 12),
                     TextField(
                       controller: note,

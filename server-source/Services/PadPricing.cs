@@ -18,16 +18,20 @@ public static class PadPricing
     {
         if (pads >= 3 && d.MultiRate is int multi && multi > 0) return new(multi, "مالتي");
         if (pads >= 2 && d.DoubleRate is int dbl && dbl > 0) return new(dbl, "زوجي");
-        if (pads >= 3 && d.DoubleRate is int dbl2 && dbl2 > 0) return new(dbl2, "زوجي");
         return null;
     }
 
     /// <summary>Records the latest count; returns the tier to apply now, or null.</summary>
     public static Tier? Observe(Device d, Session? live, int? pads, long now)
     {
-        if (pads is not int count || count < 0 || count > 8) return null;
-        if (d.Controllers != count) { d.Controllers = count; d.ControllersAt = now; return null; }
-        if (live == null || live.State != "running" || d.ControllersAt is not long since || now - since < StableFor) return null;
+        if (pads is not int count || count < 0 || count > 8)
+        {
+            d.Controllers=null;
+            d.ControllersAt=null;
+            return null;
+        }
+        if (d.Controllers != count || d.ControllersAt == null || d.ControllersAt > now) { d.Controllers = count; d.ControllersAt = now; return null; }
+        if (live == null || live.State != "running" || SessionCalc.Remaining(live,now)==0 || d.ControllersAt is not long since || now - since < StableFor) return null;
         var tier = TierFor(d, count);
         return tier != null && tier.Rate > live.Rate ? tier : null;
     }

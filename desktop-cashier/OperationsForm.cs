@@ -141,7 +141,8 @@ internal sealed class OperationsForm : Form
     }
     private async Task StockAsync(string kind)
     {
-        var menu= (await _api.GetMenuAsync()).Array().Where(x=>x.Bool("active")).Select(x=>new OperationChoice(x.Int("id"),x.Str("name")+" | مخزون "+x.Int("stock"))).ToList();
+        var stockSnapshot=(await _api.GetMenuAsync()).Array().Where(x=>x.Bool("active")).ToList();
+        var menu= stockSnapshot.Select(x=>new OperationChoice(x.Int("id"),x.Str("name")+" | مخزون "+x.Int("stock"))).ToList();
         using var f=new FieldsDialog(kind=="purchase"?"توريد صنف واحد":kind=="returns"?"مرتجع للمورد":"تسوية جرد صنف واحد");
         var item=f.Choose("الصنف",menu); var qty=f.Number(kind=="takes"?"العدد الفعلي":"الكمية",kind=="takes"?0:1,10000,1);
         ComboBox? supplier=null; TextBox? invoice=null; NumericUpDown? cost=null,paid=null;
@@ -151,7 +152,7 @@ internal sealed class OperationsForm : Form
         int id=Choice(item),q=(int)qty.Value;
         if(kind=="purchase"){ if(cost!.Value*q>1000000||paid!.Value>cost.Value*q)throw new InvalidOperationException("راجع إجمالي الشراء والمدفوع"); await _api.WriteAsync("/api/stock/purchases",new{supplierId=Choice(supplier!),invoiceNo=invoice!.Text,note=note.Text,paid=paid.Value,lines=new[]{new{menuItemId=id,qty=q,unitCost=cost.Value}}}); }
         else if(kind=="returns")await _api.WriteAsync("/api/stock/returns",new{menuItemId=id,qty=q,amount=cost!.Value,reason=note.Text});
-        else if(Yes("تسجيل العدد الفعلي وتعديل المخزون؟"))await _api.WriteAsync("/api/stock/takes",new{note=note.Text,lines=new[]{new{menuItemId=id,countedQty=q}}});else return;
+        else if(Yes("تسجيل العدد الفعلي وتعديل المخزون؟"))await _api.WriteAsync("/api/stock/takes",new{note=note.Text,lines=new[]{new{menuItemId=id,countedQty=q,expectedQty=stockSnapshot.First(x=>x.Int("id")==id).Int("stock")}}});else return;
         await Saved();
     }
     private async Task CustomerAsync(bool edit)

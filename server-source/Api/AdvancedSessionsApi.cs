@@ -55,6 +55,9 @@ public static class AdvancedSessionsApi
                 }
             }
             // Keep the agreed tariff on transfer; rate changes require a separate audited owner action.
+            source.InputLockReportedAt = target.InputLockReportedAt = null;
+            source.Controllers = target.Controllers = null;
+            source.ControllersAt = target.ControllersAt = null;
             int from = s.DeviceId; s.DeviceId = target.Id; source.ConsoleState = "idle"; source.PadLocked = 1; target.ConsoleState = s.State; target.PadLocked = s.State == "paused" ? 1 : 0;
             SessionAudit.Add(db, s, $"transfer:{from}->{target.Id}", ctx); await db.SaveChangesAsync(); await tx.CommitAsync();
             return Results.Json(Dto.Session(s, Clock.Now));
@@ -87,7 +90,7 @@ public static class AdvancedSessionsApi
             if (from?.IsVirtual != true || to?.IsVirtual != true) return Bad("الدمج متاح حاليًا بين الأجهزة اليدوية فقط");
             if (await db.CafeOrders.AnyAsync(x => (x.SessionId == source.Id || x.SessionId == target.Id) && x.State == "pending")) return Bad("راجع طلبات الكافيه المعلقة قبل الدمج");
             long combined = SessionCalc.BillableSeconds(source, now) + target.PlannedMinutes * 60L + target.MergedSeconds;
-            if (combined > 7 * 86400L || (long)SessionCalc.TimeCharge(source, now) + SessionCalc.TimeCharge(target, now) > 100000000) return Bad("الحساب المدمج أكبر من حدود الأمان. حصّل الفواتير منفصلة");
+            if (!SessionCalc.CanMergeItems(source,target) || combined > 7 * 86400L || (long)SessionCalc.TimeCharge(source, now) + SessionCalc.TimeCharge(target, now) > 100000000) return Bad("الحساب المدمج أكبر من حدود الأمان. حصّل الفواتير منفصلة");
             target.MergedSeconds += SessionCalc.BillableSeconds(source, now); target.MergedTimeCharge = checked(target.MergedTimeCharge + SessionCalc.TimeCharge(source, now));
             foreach (var line in source.Items.ToList()) { source.Items.Remove(line); target.Items.Add(line); line.SessionId = target.Id; }
             source.EndedAt ??= now; source.State = "merged"; source.MergedIntoSessionId = target.Id; from.ConsoleState = "idle"; from.PadLocked = 1;

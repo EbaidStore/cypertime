@@ -53,6 +53,129 @@ public static class AuthApi
         return new string(bytes.Select(b => CodeAlphabet[b % CodeAlphabet.Length]).ToArray());
     }
 
+    // Call holding the transaction and the shared shop registration lock.
+    internal static async Task<string> AvailableShopCodeAsync(AppDb db)
+    {
+        string code;
+        do { code = NewShopCode(); }
+        while (await db.Settings.IgnoreQueryFilters().AnyAsync(s => s.Key == "shopCode" && s.Value == code));
+        return code;
+    }
+
+    public const string StaffJoinRevision = "rc5-staff-join-v2";
+
+    // A staff registration must create both the account and its first login token, or neither.
+    // A retry after a lost response may sign in only the same active cashier, in the same shop,
+    // with the original password. Never change an existing account's password or permissions.
+    public static async Task<IResult> RegisterStaffAsync(RegisterStaffReq req, AppDb db, AuthService auth, HttpContext ctx)
+    {
+        IResult Fail(string code, string message, int status)
+        {
+            FileLog.Warn($"staff join: {code}; trace={ctx.TraceIdentifier}");
+            return Results.Json(new { error = message, code, traceId = ctx.TraceIdentifier }, statusCode: status);
+        }
+
+        var c = (req.Code ?? "").Trim().ToUpperInvariant();
+        if (c.Length < 4 || c.Length > 64)
+            return Fail("invalid_shop_code", "اكتب كود المحل الصحيح", 400);
+        var username = (req.Username ?? "").Trim().ToLowerInvariant();
+        if (username.Length == 0)
+            return Fail("missing_username", "اكتب اسم المستخدم", 400);
+        if (username.Length > 64)
+            return Fail("invalid_username", "اسم المستخدم طويل جدًا", 400);
+        if (string.IsNullOrWhiteSpace(req.Password) || req.Password.Length > 128)
+            return Fail("invalid_password", "اكتب كلمة السر الصحيحة", 400);
+
+        var ipKey = "ip:" + (ctx.Connection.RemoteIpAddress?.ToString() ?? "?");
+        if (LockedOut(username, out var wait) || LockedOut(ipKey, out wait))
+            return Fail("rate_limited", $"محاولات دخول كتير غلط. جرب تاني بعد {Math.Max(1, (wait + 59) / 60)} دقيقة.", 429);
+
+        try
+        {
+            await using var tx = await db.Database.BeginTransactionAsync();
+
+            // Check the shop first, before disclosing if a username has already been used.
+            var codes = await db.Settings.IgnoreQueryFilters()
+                .Where(s => s.Key == "shopCode" && s.Value == c)
+                .Select(s => s.ShopId).Take(2).ToListAsync();
+            if (codes.Count != 1 || codes[0] <= 0)
+                return Fail("shop_code_not_found", "كود المحل غير صحيح. اطلب الكود الحالي من صاحب المحل.", 404);
+            var shop = await db.Shops.IgnoreQueryFilters().FirstOrDefaultAsync(s => s.Id == codes[0]);
+            if (shop == null)
+                return Fail("shop_code_not_found", "كود المحل غير صحيح. اطلب الكود الحالي من صاحب المحل.", 404);
+            if (shop.Status != "active")
+                return Fail("shop_inactive", "المحل موقوف، كلم صاحب السيستم", 403);
+            if (shop.ExpiresAt > 0 && shop.ExpiresAt < Clock.Now && auth.License?.Enforced != true)
+                return Fail("shop_expired", "اشتراك المحل انتهى. كلم صاحب المحل للتجديد.", 403);
+
+            // Login is global by username, so keep global uniqueness across all shops.
+            var matches = await db.Users.IgnoreQueryFilters()
+                .Where(u => u.Username.ToLower() == username).Take(2).ToListAsync();
+            User account;
+            var reused = matches.Count != 0;
+            if (reused)
+            {
+                if (matches.Count != 1 || matches[0].ShopId != shop.Id ||
+                    matches[0].Role != "cashier" || !matches[0].Active)
+                    return Fail("username_unavailable", "اسم المستخدم غير متاح للتسجيل. اختار اسم مختلف.", 409);
+                account = matches[0];
+            }
+            else
+            {
+                if (PasswordPolicy.Check(req.Password, username) is string weak)
+                    return Fail("weak_password", weak, 400);
+                account = new User
+                {
+                    ShopId = shop.Id,
+                    Username = username,
+                    FullName = string.IsNullOrWhiteSpace(req.FullName) ? username : req.FullName.Trim(),
+                    Role = "cashier",
+                    Permissions = Perms.Join(Perms.StaffDefault),
+                    PasswordHash = PasswordHasher.Hash(req.Password!),
+                    CreatedAt = Clock.Now
+                };
+                db.Users.Add(account);
+                await db.SaveChangesAsync();
+            }
+
+            var ua = ctx.Request.Headers.UserAgent.ToString();
+            auth.ClientLabel = string.IsNullOrWhiteSpace(ua) ? null : ShortLabel(ua);
+            // AuthService is scoped and uses the same AppDb/transaction.
+            var (user, token, signedInShop, loginError) = await auth.LoginAsync(account.Username, req.Password!);
+            if (user == null || string.IsNullOrEmpty(token) || signedInShop?.Id != shop.Id ||
+                user.Id != account.Id || user.Role != "cashier")
+            {
+                if (reused && user == null)
+                {
+                    NoteFailure(username); NoteFailure(ipKey); NoteFailure(ipKey);
+                    return Fail("staff_credentials_rejected",
+                        "تعذر الدخول بالحساب المسجل. اتأكد من كلمة السر أو كلم صاحب المحل.", 401);
+                }
+                return Fail("staff_login_failed", loginError ?? "تعذر إتمام التسجيل. جرب نفس البيانات مرة تانية.", 503);
+            }
+
+            // Build the response before committing, so DTO construction cannot leave a partial registration.
+            var result = Results.Json(new { token, user = Dto.User(user), shop = Dto.Shop(signedInShop!), reused });
+            await tx.CommitAsync();
+            NoteSuccess(username);
+            FileLog.Info($"staff join: {(reused ? "existing_login" : "created")}; trace={ctx.TraceIdentifier}");
+            return result;
+        }
+        catch (DbUpdateException ex) when (
+            ex.InnerException is Microsoft.Data.Sqlite.SqliteException { SqliteExtendedErrorCode: 2067 or 1555 } ||
+            ex.InnerException is Npgsql.PostgresException { SqlState: "23505" })
+        {
+            // Concurrent requests can race at the unique index. A subsequent retry can safely sign in.
+            return Fail("registration_conflict", "حصل تعارض أثناء حفظ الحساب. جرب نفس البيانات مرة تانية.", 409);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Do not write the password, join code, token, username or SQL parameter values to logs.
+            FileLog.Error($"staff join: storage_error; type={ex.GetType().Name}; trace={ctx.TraceIdentifier}");
+            return Fail("staff_storage_error", $"تعذر إتمام التسجيل على السيرفر. رقم المتابعة: {ctx.TraceIdentifier}", 503);
+        }
+    }
+
     public static void Map(WebApplication app)
     {
         app.MapPost("/api/auth/login", async (LoginReq req, AuthService auth, HttpContext ctx) =>
@@ -96,9 +219,16 @@ public static class AuthApi
             var username = req.Username!.Trim();
             if (username.Length > 64) return Results.Json(new { error = "اسم المستخدم طويل جدًا" }, statusCode: 400);
             if (PasswordPolicy.Check(req.Password, username) is string weak) return Results.Json(new { error = weak }, statusCode: 400);
+<<<<<<< Updated upstream
             if (await db.Users.IgnoreQueryFilters().AnyAsync(u => u.Username == username))
+=======
+            await using var tx=await db.Database.BeginTransactionAsync();
+            await LicenseTransactions.LockAsync(db);
+            if (await db.Users.IgnoreQueryFilters().AnyAsync(u => u.Username.ToLower() == username))
+>>>>>>> Stashed changes
                 return Results.Json(new { error = "اسم المستخدم موجود بالفعل" }, statusCode: 409);
-
+            if(auth.License?.Enforced==true && await db.Shops.IgnoreQueryFilters().AnyAsync(x=>x.Status!="archived"))
+                return Results.Json(new {error="السيرفر المحلي مخصص لمحل واحد؛ سجل دخول المحل الموجود"},statusCode:409);
             var shop = new Shop
             {
                 Name = req.ShopName!.Trim(),
@@ -108,14 +238,13 @@ public static class AuthApi
                 Status = "active",
                 ExpiresAt = Clock.Now + 14 * 86400,
                 CreatedAt = Clock.Now,
-                DeviceLimit = req.DeviceCount is int n && n > 0 && n <= 1000 ? n : 10
+                DeviceLimit = Plans.DeviceLimitFor("trial"),
+                LicenseKey = PlatformApi.NewKey()
             };
             db.Shops.Add(shop);
             await db.SaveChangesAsync();
 
-            string code;
-            do { code = NewShopCode(); }
-            while (await db.Settings.IgnoreQueryFilters().AnyAsync(s => s.Key == "shopCode" && s.Value == code));
+            var code = await AvailableShopCodeAsync(db);
 
             foreach (var (k, v) in new (string, string)[]
             {
@@ -139,9 +268,11 @@ public static class AuthApi
 
             var (user, token, s2, error) = await auth.LoginAsync(username, req.Password!);
             if (user == null) return Results.Json(new { error }, statusCode: 500);
+            await tx.CommitAsync();
             return Results.Json(new { token, user = Dto.User(user), shop = s2 == null ? null : Dto.Shop(s2), shopCode = code });
         });
 
+<<<<<<< Updated upstream
         app.MapPost("/api/auth/register/staff", async (RegisterStaffReq req, AppDb db, AuthService auth) =>
         {
             var c = (req.Code ?? "").Trim().ToUpperInvariant();
@@ -175,6 +306,10 @@ public static class AuthApi
             if (user == null) return Results.Json(new { error }, statusCode: 500);
             return Results.Json(new { token, user = Dto.User(user), shop = s2 == null ? null : Dto.Shop(s2) });
         });
+=======
+        app.MapPost("/api/auth/register/staff", (RegisterStaffReq req, AppDb db, AuthService auth, HttpContext ctx)
+            => RegisterStaffAsync(req, db, auth, ctx));
+>>>>>>> Stashed changes
 
         app.MapGet("/api/auth/devices", async (HttpContext ctx, AppDb db) =>
         {
@@ -223,14 +358,15 @@ public static class AuthApi
         app.MapPost("/api/shop/code/regenerate", async (HttpContext ctx, AppDb db) =>
         {
             if (!ctx.IsOwner()) return Forbid();
-            string code;
-            do { code = NewShopCode(); }
-            while (await db.Settings.IgnoreQueryFilters().AnyAsync(s => s.Key == "shopCode" && s.Value == code));
+            await using var tx = await db.Database.BeginTransactionAsync();
+            await LicenseTransactions.LockAsync(db);
+            var code = await AvailableShopCodeAsync(db);
 
             var row = await db.Settings.FirstOrDefaultAsync(s => s.Key == "shopCode");
             if (row == null) db.Settings.Add(new Setting { ShopId = ctx.CurrentShop()!.Id, Key = "shopCode", Value = code });
             else row.Value = code;
             await db.SaveChangesAsync();
+            await tx.CommitAsync();
             return Results.Json(new { code });
         });
 

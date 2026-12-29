@@ -13,20 +13,22 @@ class SyncStatusBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: Listenable.merge([controller.online, controller.pending, controller.failed]),
+      animation: Listenable.merge([controller.online, controller.pending, controller.failed, controller.storageError]),
       builder: (context, _) {
         final online = controller.online.value;
         final pending = controller.pending.value;
         final failed = controller.failed.value;
-        if (online && pending == 0 && failed == 0) return const SizedBox.shrink();
+        final storageError = controller.storageError.value;
+        if (online && pending == 0 && failed == 0 && !storageError) return const SizedBox.shrink();
 
         final cs = Theme.of(context).colorScheme;
-        final bool bad = failed > 0;
+        final bool bad = failed > 0 || storageError;
         final Color bg = bad
             ? cs.errorContainer
             : (!online ? cs.tertiaryContainer : cs.secondaryContainer);
         final parts = <String>[
-          if (!online) 'شغّال أوفلاين',
+          if (!online) 'الاتصال بالسيرفر متعطل',
+          if (storageError) 'تعذرت مراجعة الطلبات المحفوظة',
           if (pending > 0) '$pending عملية في انتظار المزامنة',
           if (failed > 0) '$failed عملية فشلت',
         ];
@@ -42,7 +44,7 @@ class SyncStatusBanner extends StatelessWidget {
                   child: Text(parts.join(' · '),
                       style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
                 ),
-                if (onRetry != null && (pending > 0 || failed > 0))
+                if (onRetry != null && (pending > 0 || storageError))
                   TextButton(onPressed: () => onRetry!(), child: const Text('مزامنة الآن')),
               ],
             ),
