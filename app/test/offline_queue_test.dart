@@ -21,6 +21,20 @@ class _FakeApi extends ShopApi {
 void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
 
+  test('RC5 queue is scoped by server, shop and user; legacy entries stay separate', () async {
+    final a=OfflineQueue(scope:'https://server:1:12');
+    final b=OfflineQueue(scope:'https://server:1:13');
+    final legacy=OfflineQueue();
+    await a.enqueue('/api/sessions/5/items',body:{'menuItemId':1,'qty':1});
+    await legacy.enqueue('/api/sessions/5/items',body:{'menuItemId':2,'qty':1});
+    expect(await a.pending(),1);
+    expect(await b.pending(),0);
+    final api=_FakeApi(online:true);
+    expect(await b.flush(api),0);
+    expect(await a.flush(api),1);
+    expect(await legacy.pending(),1);
+  });
+
   test('enqueue persists and stamps a valid GUID requestId', () async {
     final q = OfflineQueue();
     final op = await q.enqueue('/api/sessions/5/extend', body: {'minutes': 15}, label: 'تمديد');

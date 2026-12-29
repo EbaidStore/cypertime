@@ -65,6 +65,14 @@ public static class ConsoleApi
             if (d == null) return Results.NotFound();
             var checks = new List<object>();
             void Add(string name, bool? ok, string detail) => checks.Add(new { name, ok, detail });
+            if (LanRelayApi.IsRelay(d))
+            {
+                var now=Clock.Now;
+                Add("اتصال شبكة المحل",LanRelayApi.Connected(d,now),"الربط من تطبيق المحل على نفس الواي فاي؛ لا يحتاج لعبة مفتوحة");
+                Add("نبضة البلجن داخل اللعبة",d.LastHeartbeatAt is long beat && now-beat<=45 && now>=beat,"تحتاج لعبة مفتوحة للتأكد من تنفيذ القفل فقط، وليس لحساب الوقت");
+                Add("حالة قفل الدراع",null,InputLockReport.Fresh(d,now));
+                return Results.Json(new {device=d.Name,checks});
+            }
             var health = await gw.Http.HealthAsync(d);
             var version = PayloadLauncher.VersionOf(health);
             Add("البايلود شغال على الجهاز", health.Ok, health.Ok ? (version ?? "") : (health.Error ?? "مش بيرد"));

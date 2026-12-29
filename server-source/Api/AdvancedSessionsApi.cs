@@ -25,6 +25,7 @@ public static class AdvancedSessionsApi
             if (s.DeviceId == req.TargetDeviceId) return Bad("اختار جهاز تاني");
             var source = await db.Devices.FindAsync(s.DeviceId); var target = await db.Devices.FindAsync(req.TargetDeviceId);
             if (source == null || target == null || !target.Active) return Bad("الجهاز الجديد مش متاح");
+            if (LanRelayApi.IsRelay(source) != LanRelayApi.IsRelay(target) && !source.IsVirtual && !target.IsVirtual) return Bad("اربط الجهازين بنفس نظام التحكم قبل النقل");
             if (await db.Sessions.AnyAsync(x => x.DeviceId == target.Id && (x.State == "running" || x.State == "paused" || x.State == "ended"))) return Bad("الجهاز الجديد عليه جلسة مفتوحة");
             if (await BookingApi.Overlap(db, target.Id, now, now + SessionCalc.Remaining(s, now), null)) return Bad("الجهاز الجديد عنده حجز يتعارض مع الجلسة");
             if (await db.CafeOrders.AnyAsync(x => x.SessionId == s.Id && x.State == "pending")) return Bad("راجع طلبات الكافيه المعلقة أولًا");
@@ -32,7 +33,7 @@ public static class AdvancedSessionsApi
             // play on it. Start it with the time left; if that console can't be reached, nothing moves.
             if (!target.IsVirtual && target.Type != "billiard")
             {
-                if (!(target.HeartbeatsEnabled && target.PairedAt != null && target.LastHeartbeatAt is long tb && now >= tb && now - tb <= 45))
+                if (!LanRelayApi.Connected(target, now))
                     return Bad("الجهاز الجديد مش متصل بالشبكة، اتأكد إنه شغال");
                 var remainMin = (int)Math.Max(1, (SessionCalc.Remaining(s, now) + 59) / 60);
                 var leaseSetting = await db.Settings.Where(x => x.Key == "leaseSeconds").Select(x => x.Value).FirstOrDefaultAsync();

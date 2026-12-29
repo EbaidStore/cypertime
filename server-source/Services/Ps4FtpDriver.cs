@@ -41,7 +41,7 @@ public class Ps4FtpDriver : BackgroundService
             // A linked device (PairedAt set) with an IP is driven over FTP whether it paired through the
             // on-console HTTP service (Token set) or through the FTP-only link (no Token). The lock and bill
             // are decided here on the server and pushed as command files — no token needed for that.
-            .Where(d => d.Active && !d.IsVirtual && d.Type == "ps4" && d.Ip != null && d.PairedAt != null && d.HeartbeatsEnabled)
+            .Where(d => d.Active && d.RelayKey == null && !d.IsVirtual && d.Type == "ps4" && d.Ip != null && d.PairedAt != null && d.HeartbeatsEnabled)
             .ToListAsync(ct);
         foreach (var d in devices)
         {

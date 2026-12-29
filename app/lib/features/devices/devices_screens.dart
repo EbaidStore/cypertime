@@ -234,6 +234,7 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
   late final TextEditingController doubleRate;
   late final TextEditingController multiRate;
   late final TextEditingController ip;
+  late final TextEditingController sortOrder;
   late String type;
   String? linkStatus;
   int? createdId; // set when a new device was created by search + auto link
@@ -257,6 +258,8 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
       text: device?['multiRate'] == null ? '' : egpNumber(device?['multiRate']),
     );
     ip = TextEditingController(text: device?['ip']?.toString() ?? '');
+    sortOrder = TextEditingController(
+        text: device?['sortOrder'] == null ? '' : '${device!['sortOrder']}');
     type = device?['type']?.toString() ?? 'ps4';
     if (widget.autoScan)
       WidgetsBinding.instance.addPostFrameCallback((_) => scan());
@@ -270,6 +273,7 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
     doubleRate.dispose();
     multiRate.dispose();
     ip.dispose();
+    sortOrder.dispose();
     super.dispose();
   }
 
@@ -315,6 +319,7 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
             'defaultMinutes': minutesValue,
             'doubleRate': optionalRate(doubleRate),
             'multiRate': optionalRate(multiRate),
+            'sortOrder': int.tryParse(asciiDigits(sortOrder.text).trim()),
           },
           method: 'PUT',
         );
@@ -564,7 +569,17 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
         body: {'ip': address, 'port': 34288},
         method: 'PUT',
       );
-      if (!kIsWeb && (type == 'ps4' || type == 'ps5')) {
+      if (!kIsWeb && type == 'ps4') {
+        final link = LanLink(onStep: (s) { if (mounted) setState(() => linkStatus = s); });
+        final result = await link.linkDevice(ip: address, type: type, pluginOnly: true);
+        if (!result.ok) throw ApiError(0, result.error ?? 'الربط ما كملش');
+        final setup = await widget.api.request('/api/devices/$id/link/relay', body: {}) as Map;
+        final key = setup['key'] as String;
+        await LanLink.prepareRelay(address, key);
+        // The main shop board performs the first poll when this sheet closes.
+        if (mounted) setState(() { busy = false; linkStatus = 'تم التثبيت والتحقق من الهوية. حالة الشبكة تظهر على لوحة الأجهزة بعد الرجوع؛ لا تحتاج فتح لعبة.'; });
+        return;
+      } else if (!kIsWeb && type == 'ps5') {
         // Upload + launch the payload from THIS device over the LAN. The cloud server can't reach
         // the shop's consoles, so linking happens client-side; the device itself (name, price, IP)
         // is already registered on the server above.
@@ -596,7 +611,8 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
       bool fresh = false;
       do {
         final row = await widget.api.request('/api/devices/$id') as Map;
-        fresh = row['heartbeatFresh'] == true;
+        final device = row['device'] is Map ? row['device'] as Map : row;
+        fresh = device['paired'] == true && device['heartbeatFresh'] == true;
         if (fresh) break;
         await Future<void>.delayed(const Duration(seconds: 2));
       } while (mounted && DateTime.now().isBefore(deadline));
@@ -704,6 +720,18 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
                   ),
                 ],
               ),
+              if (editing) ...[
+                const SizedBox(height: 12),
+                TextField(
+                  controller: sortOrder,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'ترتيب الجهاز (رقم العرض)',
+                    hintText: '1، 2، 3…',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
               if (type == 'ps4' || type == 'ps5') ...[
                 const SizedBox(height: 12),
                 Row(
@@ -911,6 +939,46 @@ class _DevicesScreenState extends State<DevicesScreen> {
     }
   }
 
+  bool _reordering = false;
+
+  // Move a device up/down in the list and persist the new order (sortOrder = 1..N).
+  // Only the devices whose position actually changed are sent to the server.
+  Future<void> _move(int index, int delta) async {
+    if (_reordering) return;
+    final list = [...(devices ?? <Map<String, dynamic>>[])];
+    final ni = index + delta;
+    if (ni < 0 || ni >= list.length) return;
+    final tmp = list[index];
+    list[index] = list[ni];
+    list[ni] = tmp;
+    setState(() {
+      _reordering = true;
+      devices = list; // optimistic reorder
+    });
+    try {
+      for (var i = 0; i < list.length; i++) {
+        final want = i + 1;
+        if ((list[i]['sortOrder'] as num?)?.toInt() != want) {
+          list[i]['sortOrder'] = want;
+          await widget.api.request(
+            '/api/devices/${list[i]['id']}',
+            method: 'PUT',
+            body: {'sortOrder': want},
+          );
+        }
+      }
+    } on Object catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(e is ApiError ? e.message : 'مقدرناش نحفظ الترتيب')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _reordering = false);
+      await load();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
@@ -954,7 +1022,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
                       style: TextStyle(fontSize: 12),
                     ),
                   ),
-                  for (final device in rows)
+                  for (final (i, device) in rows.indexed)
                     Card(
                       margin: const EdgeInsets.only(bottom: 8),
                       child: ListTile(
@@ -968,7 +1036,32 @@ class _DevicesScreenState extends State<DevicesScreen> {
                           '${device['type']} · ${egpLabel(device['hourlyRate'])}/ساعة'
                           ' · ${device['online'] == true ? 'متصل' : 'مش متصل'}',
                         ),
-                        trailing: PopupMenuButton<String>(
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                  minWidth: 34, minHeight: 34),
+                              tooltip: 'لفوق',
+                              onPressed: (_reordering || i == 0)
+                                  ? null
+                                  : () => _move(i, -1),
+                              icon: const Icon(Icons.keyboard_arrow_up),
+                            ),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                  minWidth: 34, minHeight: 34),
+                              tooltip: 'لتحت',
+                              onPressed: (_reordering || i == rows.length - 1)
+                                  ? null
+                                  : () => _move(i, 1),
+                              icon: const Icon(Icons.keyboard_arrow_down),
+                            ),
+                            PopupMenuButton<String>(
                           tooltip: 'خيارات',
                           onSelected: (value) {
                             if (value == 'edit') edit(device);
@@ -993,6 +1086,8 @@ class _DevicesScreenState extends State<DevicesScreen> {
                               child: Text('إلغاء الربط'),
                             ),
                             PopupMenuItem(value: 'delete', child: Text('حذف')),
+                          ],
+                        ),
                           ],
                         ),
                       ),

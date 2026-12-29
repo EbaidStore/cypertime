@@ -24,7 +24,7 @@ public static class ShiftApi
             var q = db.Shifts.AsQueryable();
             if (!ctx.IsOwner()) q = q.Where(x => x.CashierId == ctx.Current().Id || x.ClosedAt == null);
             var shifts = await q.OrderByDescending(x => x.Id).Take(50).ToListAsync();
-            return Results.Json(shifts.Select(s => new { s.Id, s.Cashier, openedAt = Clock.Iso(s.OpenedAt), closedAt = Clock.Iso(s.ClosedAt),
+            return Results.Json(shifts.Select(s => new { s.Id, s.Cashier, durationSeconds = Math.Max(0,(s.ClosedAt??Clock.Now)-s.OpenedAt), openedAt = Clock.Iso(s.OpenedAt), closedAt = Clock.Iso(s.ClosedAt),
                 expectedCash = s.ExpectedCash / 100m, actualCash = s.ActualCash / 100m }));
         });
 
@@ -43,7 +43,7 @@ public static class ShiftApi
             else
                 counts = (await db.ShiftCounts.Where(x => x.ShiftId == id).OrderBy(x => x.Id).ToListAsync())
                     .Select(x => new { x.Id, x.Name, x.Kind, x.Expected, x.Actual, variance = x.Actual - x.Expected });
-            return Results.Json(new { shift.Id, shift.Cashier, openedAt = Clock.Iso(shift.OpenedAt), closedAt = Clock.Iso(shift.ClosedAt), shift.ClosedBy, shift.CloseNote,
+            return Results.Json(new { shift.Id, shift.Cashier, durationSeconds = Math.Max(0,(shift.ClosedAt??Clock.Now)-shift.OpenedAt), openedAt = Clock.Iso(shift.OpenedAt), closedAt = Clock.Iso(shift.ClosedAt), shift.ClosedBy, shift.CloseNote,
                 openingCash = Money.Egp(shift.OpeningCash), expectedCash = expected / 100m, expectedCashPiastres = expected,
                 actualCash = shift.ActualCash / 100m, cashVariance = (shift.ActualCash - expected) / 100m,
                 cashSales = totals.Item1 / 100m, otherSales = totals.Item2 / 100m, expenseTotal = totals.Item3 / 100m,

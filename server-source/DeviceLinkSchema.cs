@@ -13,6 +13,10 @@ public static class DeviceLinkSchema
     public static async Task EnsureAsync(AppDb db, bool postgres)
     {
         if (postgres) {
+            await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"Devices\" ADD COLUMN IF NOT EXISTS \"RelayWriterId\" text NULL");
+            await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"Devices\" ADD COLUMN IF NOT EXISTS \"RelayWriterUntil\" bigint NULL");
+            await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"Devices\" ADD COLUMN IF NOT EXISTS \"RelayKey\" text NULL");
+            await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"Devices\" ADD COLUMN IF NOT EXISTS \"RelaySeenAt\" bigint NULL");
             await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"Devices\" ADD COLUMN IF NOT EXISTS \"LastHeartbeatAt\" bigint NULL");
             await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"Devices\" ADD COLUMN IF NOT EXISTS \"InputLockState\" text NULL");
             await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"Devices\" ADD COLUMN IF NOT EXISTS \"InputLockReportedAt\" bigint NULL");
@@ -25,6 +29,10 @@ public static class DeviceLinkSchema
         cmd.Transaction = tx.GetDbTransaction(); cmd.CommandText = "PRAGMA table_info(\"Devices\")";
         var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         using (var reader = await cmd.ExecuteReaderAsync()) { while (await reader.ReadAsync()) columns.Add(reader.GetString(1)); }
+        if (!columns.Contains("RelayWriterId")) await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"Devices\" ADD COLUMN \"RelayWriterId\" TEXT NULL");
+        if (!columns.Contains("RelayWriterUntil")) await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"Devices\" ADD COLUMN \"RelayWriterUntil\" INTEGER NULL");
+        if (!columns.Contains("RelayKey")) await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"Devices\" ADD COLUMN \"RelayKey\" TEXT NULL");
+        if (!columns.Contains("RelaySeenAt")) await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"Devices\" ADD COLUMN \"RelaySeenAt\" INTEGER NULL");
         if (!columns.Contains("LastHeartbeatAt")) await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"Devices\" ADD COLUMN \"LastHeartbeatAt\" INTEGER NULL");
         if (!columns.Contains("InputLockState")) await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"Devices\" ADD COLUMN \"InputLockState\" TEXT NULL");
         if (!columns.Contains("InputLockReportedAt")) await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"Devices\" ADD COLUMN \"InputLockReportedAt\" INTEGER NULL");

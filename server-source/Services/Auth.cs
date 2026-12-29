@@ -93,6 +93,11 @@ public class AuthService
     public async Task<(User? user, string? token, Shop? shop, string? error)> LoginAsync(string username, string password)
     {
         var user = await _db.Users.IgnoreQueryFilters().FirstOrDefaultAsync(u => u.Username == username);
+        if (user == null) {
+            var normalized = username.ToLowerInvariant();
+            var matches = await _db.Users.IgnoreQueryFilters().Where(u=>u.Username.ToLower()==normalized).Take(2).ToListAsync();
+            if(matches.Count==1) user=matches[0];
+        }
         var passwordOk = PasswordHasher.Verify(password, user?.PasswordHash ?? DummyHash);
         if (user == null || !user.Active || !passwordOk)
             return (null, null, null, "اسم المستخدم أو كلمة السر غلط");

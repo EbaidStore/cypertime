@@ -1,6 +1,13 @@
 import 'dart:math';
+import 'dart:io';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:file_picker/file_picker.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
 
 import '../../core/api.dart';
 
@@ -39,8 +46,6 @@ class _OperationsState extends State<OperationsScreen> {
     });
   }
 
-<<<<<<< Updated upstream
-=======
   bool exporting = false;
   Future<void> exportToday() async {
     if (exporting) return;
@@ -110,12 +115,12 @@ class _OperationsState extends State<OperationsScreen> {
     } finally { if (mounted) setState(() => exporting=false); }
   }
 
->>>>>>> Stashed changes
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
       title: const Text('تقارير التشغيل'),
       actions: [
+        IconButton(onPressed: exporting ? null : exportToday, icon: const Icon(Icons.picture_as_pdf), tooltip: 'تصدير شغل اليوم PDF'),
         IconButton(
           onPressed: refresh,
           icon: const Icon(Icons.refresh),

@@ -56,7 +56,7 @@ public static class SessionsApi
             if (existing != null)
                 return Results.Json(new { error = "الجهاز عليه جلسة مفتوحة، اقفلها الأول" }, statusCode: 409);
 
-            if (!d.IsVirtual && d.Type != "billiard" && (!d.Online || d.PairedAt == null || !d.HeartbeatsEnabled || d.LastHeartbeatAt is not long beat || Clock.Now < beat || Clock.Now - beat > 45))
+            if (!d.IsVirtual && d.Type != "billiard" && !LanRelayApi.Connected(d, Clock.Now))
                 return Results.Json(new { error = "الجهاز مش متصل بالشبكة. اتأكد إن البايلود شغال." }, statusCode: 409);
 
             var openTime = req.OpenTime == true;

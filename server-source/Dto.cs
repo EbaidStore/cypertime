@@ -40,13 +40,14 @@ public static class Dto
         port = d.Port,
         tokenHint = d.TokenHint,
         paired = d.PairedAt != null,
+        relay = d.RelayKey != null,
         isVirtual = d.IsVirtual,
         // Real PS consoles are "connected" only while the local agent keeps reporting them (fresh
         // heartbeat within 60s); billiards is always on; PCs and virtual devices keep their raw flag.
         online = d.Type == "billiard" ? true
             : d.IsVirtual ? d.Online
             : (d.Type == "ps4" || d.Type == "ps5")
-                ? (d.LastHeartbeatAt is long hbo && d.PairedAt != null && d.HeartbeatsEnabled && now - hbo <= 45 && now >= hbo)
+                ? Api.LanRelayApi.Connected(d, now)
                 : d.Online,
         heartbeatsEnabled = d.HeartbeatsEnabled,
         consoleState = d.ConsoleState,

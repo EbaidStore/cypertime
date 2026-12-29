@@ -216,16 +216,12 @@ public static class AuthApi
         {
             if (string.IsNullOrWhiteSpace(req.ShopName)) return Results.Json(new { error = "اكتب اسم المحل" }, statusCode: 400);
             if (string.IsNullOrWhiteSpace(req.Username)) return Results.Json(new { error = "اكتب اسم المستخدم" }, statusCode: 400);
-            var username = req.Username!.Trim();
+            var username = req.Username!.Trim().ToLowerInvariant();
             if (username.Length > 64) return Results.Json(new { error = "اسم المستخدم طويل جدًا" }, statusCode: 400);
             if (PasswordPolicy.Check(req.Password, username) is string weak) return Results.Json(new { error = weak }, statusCode: 400);
-<<<<<<< Updated upstream
-            if (await db.Users.IgnoreQueryFilters().AnyAsync(u => u.Username == username))
-=======
             await using var tx=await db.Database.BeginTransactionAsync();
             await LicenseTransactions.LockAsync(db);
             if (await db.Users.IgnoreQueryFilters().AnyAsync(u => u.Username.ToLower() == username))
->>>>>>> Stashed changes
                 return Results.Json(new { error = "اسم المستخدم موجود بالفعل" }, statusCode: 409);
             if(auth.License?.Enforced==true && await db.Shops.IgnoreQueryFilters().AnyAsync(x=>x.Status!="archived"))
                 return Results.Json(new {error="السيرفر المحلي مخصص لمحل واحد؛ سجل دخول المحل الموجود"},statusCode:409);
@@ -272,44 +268,8 @@ public static class AuthApi
             return Results.Json(new { token, user = Dto.User(user), shop = s2 == null ? null : Dto.Shop(s2), shopCode = code });
         });
 
-<<<<<<< Updated upstream
-        app.MapPost("/api/auth/register/staff", async (RegisterStaffReq req, AppDb db, AuthService auth) =>
-        {
-            var c = (req.Code ?? "").Trim().ToUpperInvariant();
-            if (c.Length < 4) return Results.Json(new { error = "اكتب كود المحل" }, statusCode: 400);
-            if (string.IsNullOrWhiteSpace(req.Username)) return Results.Json(new { error = "اكتب اسم المستخدم" }, statusCode: 400);
-            var username = req.Username!.Trim();
-            if (username.Length > 64) return Results.Json(new { error = "اسم المستخدم طويل جدًا" }, statusCode: 400);
-            if (PasswordPolicy.Check(req.Password, username) is string weak) return Results.Json(new { error = weak }, statusCode: 400);
-            if (await db.Users.IgnoreQueryFilters().AnyAsync(u => u.Username == username))
-                return Results.Json(new { error = "اسم المستخدم موجود بالفعل" }, statusCode: 409);
-
-            var setting = await db.Settings.IgnoreQueryFilters().FirstOrDefaultAsync(s => s.Key == "shopCode" && s.Value == c);
-            if (setting == null) return Results.Json(new { error = "مفيش محل بالكود ده" }, statusCode: 404);
-            var shop = await db.Shops.IgnoreQueryFilters().FirstOrDefaultAsync(s => s.Id == setting.ShopId);
-            if (shop == null) return Results.Json(new { error = "مفيش محل بالكود ده" }, statusCode: 404);
-            if (shop.Status != "active") return Results.Json(new { error = "المحل موقوف، كلم صاحب السيستم" }, statusCode: 403);
-
-            db.Users.Add(new User
-            {
-                ShopId = shop.Id,
-                Username = username,
-                FullName = string.IsNullOrWhiteSpace(req.FullName) ? username : req.FullName!.Trim(),
-                Role = "cashier",
-                Permissions = Perms.Join(Perms.StaffDefault),
-                PasswordHash = PasswordHasher.Hash(req.Password!),
-                CreatedAt = Clock.Now
-            });
-            await db.SaveChangesAsync();
-
-            var (user, token, s2, error) = await auth.LoginAsync(username, req.Password!);
-            if (user == null) return Results.Json(new { error }, statusCode: 500);
-            return Results.Json(new { token, user = Dto.User(user), shop = s2 == null ? null : Dto.Shop(s2) });
-        });
-=======
         app.MapPost("/api/auth/register/staff", (RegisterStaffReq req, AppDb db, AuthService auth, HttpContext ctx)
             => RegisterStaffAsync(req, db, auth, ctx));
->>>>>>> Stashed changes
 
         app.MapGet("/api/auth/devices", async (HttpContext ctx, AppDb db) =>
         {
@@ -388,13 +348,13 @@ public static class AuthApi
             if (!ctx.Can(Perms.Staff)) return Forbid();
             if (string.IsNullOrWhiteSpace(req.Username) || string.IsNullOrWhiteSpace(req.Password))
                 return Results.Json(new { error = "اسم المستخدم وكلمة السر مطلوبين" }, statusCode: 400);
-            var username = req.Username.Trim();
+            var username = req.Username.Trim().ToLowerInvariant();
             if (PasswordPolicy.Check(req.Password, username) is string weak)
                 return Results.Json(new { error = weak }, statusCode: 400);
             // Only an owner may create another owner or grant permissions; staff managers cannot escalate.
             if (req.Role == "owner" && !ctx.IsOwner()) return Forbid();
             if (!ctx.IsOwner() && req.Permissions != null && req.Permissions.Any(p => !ctx.Can(p))) return Forbid();
-            if (await db.Users.AnyAsync(u => u.Username == username))
+            if (await db.Users.IgnoreQueryFilters().AnyAsync(u => u.Username.ToLower() == username.ToLower()))
                 return Results.Json(new { error = "اسم المستخدم موجود بالفعل" }, statusCode: 409);
 
             var user = new User

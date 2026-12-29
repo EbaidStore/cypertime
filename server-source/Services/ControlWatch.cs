@@ -24,7 +24,7 @@ public static class ControlWatch
         var issues = new List<Issue>();
         if (d.IsVirtual || d.PairedAt == null || !d.HeartbeatsEnabled) return issues;
 
-        var lastBeat = d.LastHeartbeatAt ?? d.PairedAt.Value;
+        var lastBeat = Api.LanRelayApi.LastContact(d) ?? d.PairedAt.Value;
         var silent = now - lastBeat;
         var online = silent <= 45;
 
@@ -34,13 +34,13 @@ public static class ControlWatch
 
         if (open != null && online)
         {
-            if (d.InputLockState != "plugin-ftp" && open.State == "running" && SessionCalc.Remaining(open, now) > 0 &&
+            if (!Api.LanRelayApi.IsRelay(d) && d.InputLockState != "plugin-ftp" && open.State == "running" && SessionCalc.Remaining(open, now) > 0 &&
                 now - open.StartedAt >= MismatchGrace && d.ConsoleState is "idle")
                 issues.Add(new(StateMismatch,
                     "الجلسة مفتوحة في السيستم لكن تايمر الجهاز واقف. الوقت مش متحكم فيه على الشاشة. اقفل وافتح الجلسة أو أعد الربط."));
 
             var plannedEnd = open.StartedAt + open.PlannedMinutes * 60L + open.PausedSeconds;
-            if (!open.OpenTime && SessionCalc.Remaining(open, now) == 0 && now - plannedEnd >= OvertimeGrace &&
+            if (!Api.LanRelayApi.IsRelay(d) && !open.OpenTime && SessionCalc.Remaining(open, now) == 0 && now - plannedEnd >= OvertimeGrace &&
                 d.ConsoleState == "running")
                 issues.Add(new(OvertimePlay,
                     $"الوقت خلص من {Minutes(now - plannedEnd)} والجهاز لسه بيبلّغ إنه شغال. حصّل الحساب أو اقفل الجلسة."));

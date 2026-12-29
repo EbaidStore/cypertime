@@ -3,7 +3,7 @@ namespace CyberCafe.Api;
 public record LoginReq(string? Username, string? Password);
 public record DeviceReq(string? Name, string? Type, string? Ip, int? Port, string? Token,
     decimal? HourlyRate, int? DefaultMinutes, bool? IsVirtual, bool? Active, string? Notes,
-    decimal? DoubleRate = null, decimal? MultiRate = null);
+    decimal? DoubleRate = null, decimal? MultiRate = null, int? SortOrder = null);
 public record PairReq(string? Ip, int? Port, string? Token);
 public record PairFoundReq(string? Name, string? Ip, int? Port, string? Token);
 public record StartReq(int? Minutes, string? Mode, string? Scope, string? PlayerName, decimal? Rate, bool? ClearBill, int? BookingId, bool? OpenTime = null, string? PlayLabel = null);

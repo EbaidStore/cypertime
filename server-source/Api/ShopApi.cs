@@ -123,10 +123,6 @@ public static class ShopApi
             if (ctx.CurrentShop() == null || !(ctx.Can(Perms.Invoices) || ctx.Can(Perms.Revenue))) return Forbid();
             var take = Math.Clamp(limit ?? 100, 1, 500);
             var q = db.Invoices.Include(i => i.Lines).AsQueryable();
-<<<<<<< Updated upstream
-            if (!string.IsNullOrWhiteSpace(day)) q = q.Where(i => i.Day == day);
-            var rows = await q.OrderByDescending(i => i.IssuedAt).Take(take).ToListAsync();
-=======
             if (!string.IsNullOrWhiteSpace(day)) {
                 if (!DateOnly.TryParseExact(day,"yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.None,out var date) || date == DateOnly.MinValue || date == DateOnly.MaxValue) return Results.Json(new {error="تاريخ غير صحيح"},statusCode:400);
                 var from = ShopClock.StartOfDay(day);
@@ -135,7 +131,6 @@ public static class ShopApi
             }
             if (beforeId is > 0) q = q.Where(i => i.Id < beforeId);
             var rows = await q.OrderByDescending(i => i.Id).Take(take).ToListAsync();
->>>>>>> Stashed changes
             return Results.Json(rows.Select(Dto.Invoice));
         });
 
@@ -148,13 +143,10 @@ public static class ShopApi
         });
 
         // ---------- reports ----------
-        app.MapGet("/api/reports/summary", async (AppDb db) =>
+        app.MapGet("/api/reports/summary", async (HttpContext ctx, AppDb db) =>
         {
             var now = Clock.Now;
             var today = ShopClock.Day(now);
-<<<<<<< Updated upstream
-            var invoices = await db.Invoices.Where(i => i.Day == today).ToListAsync();
-=======
             var start = ShopClock.StartOfDay(today);
             if (ctx.CurrentShop()==null) return Forbid();
             var canSeeRevenue = ctx.Can(Perms.Revenue);
@@ -163,23 +155,17 @@ public static class ShopApi
                 : new List<Invoice>();
             var open = await db.Sessions.Include(s=>s.Items).Where(s=>s.State=="running" || s.State=="paused" || s.State=="ended").ToListAsync();
             var pending = open.Sum(s=>(long)SessionCalc.TimeCharge(s,now)+SessionCalc.ItemsTotal(s));
->>>>>>> Stashed changes
             var devices = await db.Devices.Where(d => d.Active).ToListAsync();
             var active = open.Count(s => (s.State == "running" || s.State == "paused") && SessionCalc.Remaining(s, now) > 0);
             var uncollected = open.Count - active;
             var alarms = await db.Alarms.CountAsync(a => a.ResolvedAt == null && !a.Acked);
             var low = await db.MenuItems.CountAsync(m => m.Active && m.Stock <= m.LowStockAt);
+            var myId=ctx.Current().Id;
+            var shift = await db.Shifts.FirstOrDefaultAsync(x=>x.CashierId==myId && x.ClosedAt==null);
 
             return Results.Json(new
             {
                 day = today,
-<<<<<<< Updated upstream
-                todayTotal = Money.Egp(invoices.Sum(i => i.Total)),
-                todayTime = Money.Egp(invoices.Sum(i => i.TimeAmount)),
-                todayItems = Money.Egp(invoices.Sum(i => i.ItemsAmount)),
-                todayInvoices = invoices.Count,
-                todaySeconds = invoices.Sum(i => i.Seconds),
-=======
                 shiftOpenedAt=Clock.Iso(shift?.OpenedAt),
                 shiftDurationSeconds=shift==null?0:Math.Max(0,now-shift.OpenedAt),
                 todayTotal = !canSeeRevenue ? (decimal?)null : invoices.Sum(i => (long)i.Total)/100m,
@@ -190,7 +176,6 @@ public static class ShopApi
                 todayItems = !canSeeRevenue ? (decimal?)null : Money.Egp(invoices.Sum(i => (long)i.ItemsAmount)),
                 todayInvoices = !canSeeRevenue ? (int?)null : invoices.Count,
                 todaySeconds = !canSeeRevenue ? (long?)null : invoices.Sum(i => (long)i.Seconds),
->>>>>>> Stashed changes
                 activeSessions = active,
                 uncollectedSessions = uncollected,
                 devicesTotal = devices.Count,

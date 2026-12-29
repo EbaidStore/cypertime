@@ -143,7 +143,7 @@ class _StartSessionSheetState extends State<StartSessionSheet> {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    for (final p in const [(30, 'نص ساعة'), (60, 'ساعة'), (90, 'ساعة ونص'), (120, 'ساعتين')])
+                    for (final p in const [(15, 'ربع ساعة'), (30, 'نص ساعة'), (60, 'ساعة'), (90, 'ساعة ونص'), (120, 'ساعتين')])
                       _chip(colors, p.$2, int.tryParse(asciiDigits(minutes.text)) == p.$1, () => pickMinutes(p.$1)),
                   ],
                 ),
@@ -461,13 +461,10 @@ class _SessionSheetState extends State<SessionSheet> {
         builder: (ctx) => SimpleDialog(
           title: const Text('تغيير نوع اللعب من الآن'),
           children: [
-<<<<<<< Updated upstream
-=======
             const Padding(
               padding: EdgeInsets.fromLTRB(24, 0, 24, 12),
               child: Text('الحساب السابق محفوظ؛ السعر الجديد يبدأ من لحظة التغيير.'),
             ),
->>>>>>> Stashed changes
             for (final option in options)
               SimpleDialogOption(
                 onPressed: option.$3 is num && (option.$3 as num) > 0
@@ -1031,84 +1028,8 @@ class _SessionSheetState extends State<SessionSheet> {
                     ),
                   ),
                 ),
-<<<<<<< Updated upstream
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    // Pause/resume is owner-only (the server denies it for staff),
-                    // so only the owner sees the control.
-                    if (widget.isOwner) ...[
-                      Expanded(
-                        child: SizedBox(
-                          height: 46,
-                          child: OutlinedButton.icon(
-                            onPressed: busy || (!running && !paused)
-                                ? null
-                                : () => act(
-                                    '/api/sessions/${widget.sessionId}/${paused ? 'resume' : 'pause'}',
-                                  ),
-                            icon: Icon(
-                              paused ? Icons.play_arrow : Icons.pause,
-                              size: 20,
-                            ),
-                            label: Text(paused ? 'استكمال' : 'إيقاف مؤقت'),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                    ],
-                    Expanded(
-                      child: SizedBox(
-                        height: 46,
-                        child: OutlinedButton.icon(
-                          onPressed: busy || openTime || (!running && !paused) ? null : extend,
-                          icon: const Icon(Icons.more_time, size: 20),
-                          label: const Text('تمديد مخصص'),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  alignment: WrapAlignment.center,
-                  spacing: 4,
-                  runSpacing: 4,
-                  children: [
-                    if (widget.isOwner)
-                      TextButton.icon(
-                        onPressed: busy ? null : showAudit,
-                        icon: const Icon(Icons.history, size: 18),
-                        label: const Text('سجل الحركة'),
-                      ),
-                    if (running || paused)
-                      TextButton.icon(onPressed: busy ? null : changePlayMode, icon: const Icon(Icons.group), label: const Text('عادي / زوجي / مالتي')),
-                    if (running || paused)
-                      TextButton.icon(
-                        onPressed: busy ? null : transfer,
-                        icon: const Icon(Icons.swap_horiz, size: 18),
-                        label: const Text('نقل لجهاز تاني'),
-                      ),
-                    if (running || paused)
-                      TextButton.icon(
-                        onPressed: busy
-                            ? null
-                            : () => showCafeCode(
-                                context,
-                                widget.api,
-                                widget.sessionId,
-                              ),
-                        icon: const Icon(Icons.qr_code_2, size: 18),
-                        label: const Text('QR منيو الجلسة'),
-                      ),
-                  ],
-                ),
-              ],
-            ),
-=======
               ),
             ],
->>>>>>> Stashed changes
           ),
         ),
       ),
@@ -1183,7 +1104,9 @@ class _MenuPickerSheetState extends State<MenuPickerSheet> {
               padding: EdgeInsets.all(20),
               child: Center(child: CircularProgressIndicator()),
             ),
-          if (items != null) Flexible(child: ListView(shrinkWrap: true, children: [
+          if (items != null && !items!.any((i) => i['active'] != false))
+            const Padding(padding: EdgeInsets.all(12), child: Text('لا توجد أصناف مفعّلة في الكافيه. أضف الأصناف من إدارة المخزون.')),
+          if (items != null && items!.any((i) => i['active'] != false)) Flexible(child: ListView(shrinkWrap: true, children: [
           for (final item in items!.where((i) => i['active'] != false))
             ListTile(
               enabled: ((item['stock'] as num?)?.toInt() ?? 0) > 0,
@@ -1193,7 +1116,7 @@ class _MenuPickerSheetState extends State<MenuPickerSheet> {
                 item['emoji'],
               ),
               title: Text(item['name']?.toString() ?? ''),
-              subtitle: Text('متاح: ${item['stock'] ?? 0}'),
+              subtitle: Text(((item['stock'] as num?)?.toInt() ?? 0) > 0 ? 'متاح: ${item['stock']}' : 'المخزون نفد؛ راجع المسؤول'),
               trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                 Text(egpLabel(item['price']), style: const TextStyle(fontWeight: FontWeight.bold)),
                 IconButton(tooltip: 'كمية', icon: const Icon(Icons.playlist_add),

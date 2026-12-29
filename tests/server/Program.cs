@@ -5,8 +5,6 @@ using Microsoft.Data.Sqlite;
 using System.Text.Json;
 
 void Check(bool condition, string test) { if (!condition) throw new Exception("FAIL: " + test); Console.WriteLine("PASS: " + test); }
-<<<<<<< Updated upstream
-=======
 await StaffRegistrationChecks.RunAsync();
 await StabilityChecks.RunAsync();
 
@@ -19,7 +17,6 @@ Check(!CyberCafe.Api.Api.LanRelayApi.Connected(relayDevice,1100), "stale LAN rel
 relayDevice.RelayKey=null;
 Check(CyberCafe.Api.Api.LanRelayApi.Connected(relayDevice,1100), "legacy console uses real heartbeat");
 Check(!CyberCafe.Api.Api.LanRelayApi.Connected(new Device {RelayKey="test",RelaySeenAt=1000},1001), "unpaired relay is offline");
->>>>>>> Stashed changes
 var s = new Session { StartedAt = 100, PlannedMinutes = 60, Rate = 6000 };
 Check(SessionCalc.TimeCharge(s, 1000) == 1500, "15 minutes at original rate");
 SessionCalc.ChangeRate(s, 1000, 12000, "مالتي");

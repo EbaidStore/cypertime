@@ -34,10 +34,21 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   // Offline-first: one controller holds the persistent op-queue + online/pending/failed state,
   // shared by every screen so mutations survive the local server being unreachable and replay
   // in order (idempotent) when it returns. The status banner listens to its notifiers.
-  late final sync = SyncController(allowReplay: (op) => op.method == 'POST' && RegExp(r'^/api/sessions/\d+/items$').hasMatch(op.path));
+  final List<SyncController> _retiredSync = [];
+  String _syncScope = 'unbound';
+  late SyncController sync = _newSync(_syncScope);
+  SyncController _newSync(String scope) => SyncController(queue: OfflineQueue(scope: scope),
+      allowReplay: (op) => op.method == 'POST' && RegExp(r'^/api/sessions/\d+/items$').hasMatch(op.path));
   ShopApi? api;
   Map<String, dynamic>? profile;
   List<Map<String, dynamic>> devices = [];
+  // Read-only migration archive. Never creates, drives or bills a local session.
+  final Map<int, Map<String, dynamic>> _localSess = {};
+  final List<Map<String, dynamic>> _localInvoices = [];
+  String? _localKey;
+  bool _reportingLocal = false;
+  List<dynamic> _relayRows = [];
+  int _relayRowsGeneration = -1;
   // Out-of-control alarms: a siren + a banner when a device drops or is tampered with.
   List<Map<String, dynamic>> alarms = [];
   final Set<int> _sirened = {};
@@ -77,17 +88,19 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     // so the periodic clock is skipped under `flutter test`; production always runs it.
     if (!_inTest) {
       timer = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (!mounted || !foreground || api == null) return;
+        if (!mounted || api == null) return;
+        if (!foreground) { if (ticks++ % 5 == 0) unawaited(reportLocalStatus()); return; }
         // Only repaint the live clock when a session is actually counting down.
         // When every device is idle/paused/open-time there is nothing to tick, so we
         // skip the per-second full board rebuild and save CPU/battery while the shop is quiet.
+
         final counting = devices.any((d) {
           final s = d['session'];
           return s is Map && s['state'] == 'running';
         });
         if (counting) setState(() {});
         if (ticks % 5 == 0) unawaited(refresh());
-        if (ticks % 15 == 0) unawaited(reportLocalStatus());
+        if (ticks % 5 == 0) unawaited(reportLocalStatus());
         ticks++;
       });
     }
@@ -118,6 +131,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     _sirenStop?.cancel();
     _siren?.dispose();
     sync.dispose();
+    for(final oldSync in _retiredSync) { oldSync.dispose(); }
     server.dispose();
     username.dispose();
     password.dispose();
@@ -224,10 +238,6 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     );
   }
 
-<<<<<<< Updated upstream
-  // Local-agent reporter: probe each real PS console on the shop LAN and tell the cloud which ones
-  // are alive, so the dashboard shows "connected" even though the console only talks locally.
-=======
   bool _online(Map row) => row['online'] == true;
   bool _playing(Map row, bool old) {
     final s = row['session'];
@@ -242,44 +252,59 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     return '${hex(8)}-${hex(4)}-4${hex(3)}-8${hex(3)}-${hex(12)}';
   })();
 
->>>>>>> Stashed changes
   Future<void> reportLocalStatus() async {
-    if (kIsWeb) return;
     final client = api;
-    if (client == null) return;
-    final targets = devices
-        .where((d) =>
-            d['isVirtual'] != true &&
-            (d['type'] == 'ps4' || d['type'] == 'ps5') &&
-            (d['ip']?.toString().isNotEmpty ?? false))
-        .toList();
-    if (targets.isEmpty) return;
-    final reports = <Map<String, dynamic>>[];
-    await Future.wait(targets.map((d) async {
-      final alive = await _probeConsole(d['ip'].toString());
-      reports.add({'id': d['id'], 'online': alive});
-    }));
-    // Only report when we actually reached at least one console (i.e. this device is on the shop
-    // LAN); otherwise an off-site phone would wrongly mark every console offline.
-    if (!reports.any((r) => r['online'] == true)) return;
+    if (kIsWeb || !hasPermission('sessions') || _reportingLocal || client == null) return;
+    _reportingLocal = true;
+    final guard = generation;
     try {
-      await client.request('/api/agent/report', body: {'devices': reports});
-    } catch (_) {}
+      List rows;
+      try {
+        rows = await client.request('/api/relay/devices', timeout: const Duration(seconds: 5)) as List;
+        if (generation != guard) return;
+        _relayRows=rows; _relayRowsGeneration=guard;
+      } catch (_) {
+        if (_relayRowsGeneration!=guard) return;
+        rows=_relayRows;
+      }
+      if (!mounted || generation != guard) return;
+      // A bounded batch avoids exhausting Wi-Fi sockets on large shops.
+      for (var i = 0; i < rows.length && mounted && generation == guard; i += 8) {
+        await Future.wait(rows.skip(i).take(8).whereType<Map>().map((r) => LanLink.relayPoll(client, r, _relayInstance)));
+      }
+    } catch (_) {
+      // The server remains the authority. No local sessions or invoices are created.
+    } finally { _reportingLocal = false; }
   }
 
-  Future<bool> _probeConsole(String ip) async {
-    final http = HttpClient()..connectionTimeout = const Duration(seconds: 2);
+  Future<void> _loadLocal(ShopApi client, Map me, int guard) async {
+    final id = (me['shop'] as Map?)?['id'];
+    if (id == null) return;
+    final key = 'ct-local-sessions-v2:${client.origin}:$id';
+    if (key == _localKey) return;
+    if (!mounted || generation != guard) return;
+    _localSess.clear();
+    _localInvoices.clear();
+    _localKey = null;
     try {
-      final req = await http
-          .getUrl(Uri.parse('http://$ip:34288/api/status'))
-          .timeout(const Duration(seconds: 3));
-      final res = await req.close().timeout(const Duration(seconds: 3));
-      await res.drain<void>();
-      return res.statusCode == 200;
+      final raw = await storage.read(key: key);
+      if (!mounted || generation != guard) return;
+      if (raw != null) {
+        final j = jsonDecode(raw) as Map<String, dynamic>;
+        for (final e in (j['sessions'] as List? ?? const [])) {
+          final m = Map<String, dynamic>.from(e as Map);
+          if (m['ratePiastres'] is int && m['endsAtMs'] is int) {
+            _localSess[(m['deviceId'] as num).toInt()] = m;
+          }
+        }
+        for (final e in (j['invoices'] as List? ?? const [])) {
+          _localInvoices.add(Map<String, dynamic>.from(e as Map));
+        }
+      }
+      _localKey = key;
     } catch (_) {
-      return false;
-    } finally {
-      http.close(force: true);
+      // A broken journal must not be overwritten by a new session.
+      _localKey = null;
     }
   }
 
@@ -449,8 +474,6 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() {
       ++generation;
-<<<<<<< Updated upstream
-=======
       _localSess.clear();
       _localInvoices.clear();
       _localKey = null;
@@ -458,7 +481,6 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
       _retiredSync.add(sync);
       _syncScope="unbound";
       sync=_newSync(_syncScope);
->>>>>>> Stashed changes
       api = null;
       profile = null;
       devices = [];
@@ -507,9 +529,9 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         if (res is List) openAlarms = res.cast<Map<String, dynamic>>();
       } catch (_) {}
       if (!mounted || generation != guard) return;
+      await _loadLocal(client, me, guard);
+      if (!mounted || generation != guard) return;
       final now = DateTime.now();
-<<<<<<< Updated upstream
-=======
       final scope = '${client.origin}:${(me['shop'] as Map?)?['id']}:${(me['user'] as Map?)?['id']}';
       if (scope != _syncScope) {
         _retiredSync.add(sync);
@@ -520,7 +542,6 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         if (!mounted || generation != guard) return;
         unawaited(sync.refreshCounts());
       }
->>>>>>> Stashed changes
       setState(() {
         summary = stats;
         license = lic;
@@ -531,6 +552,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         if (revision == boardRevision) validatedAt = sampleAt;
         stale = false;
         error = null;
+
       });
       handleAlarms();
       // A successful refresh proves the server is reachable → drain any queued offline ops
@@ -545,7 +567,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
             (r) => {
               for (final k in ['id', 'name', 'online', 'type', 'hourlyRate'])
                 k: r[k],
-              if (r['session'] case final Map session)
+              if (r['session'] case final Map session when session['_local'] != true)
                 'session': {
                   for (final k in [
                     'id', 'openTime', 'elapsedSeconds', 'rateBaseCharge', 'rateFromElapsed', 'timeCharge', 'itemsTotal', 'playLabel',
@@ -569,7 +591,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
             'profile': {
               'user': {'role': (me['user'] as Map)['role'], 'id': (me['user'] as Map)['id']},
               'shop': {
-                for (final key in ['name', 'expiresAt'])
+                for (final key in ['id', 'name', 'expiresAt'])
                   key: (me['shop'] as Map)[key],
               },
             },
@@ -753,14 +775,20 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         : entry == 'staff'
         ? 'انضم للمحل'
         : 'دخول';
-    return Center(
-      child: SingleChildScrollView(
+    // Scroll only when the content is actually taller than the screen (small phones, or when the
+    // keyboard is open). On a normal screen the card is centered and the page does NOT scroll — no
+    // stray scrollbar / overscroll on the login page.
+    return LayoutBuilder(
+      builder: (context, constraints) => SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 420),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
+          constraints: BoxConstraints(minHeight: constraints.maxHeight - 48),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
               Container(
                 width: 78,
                 height: 78,
@@ -940,7 +968,9 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                   ),
                 ),
               ),
-            ],
+                ],
+              ),
+            ),
           ),
         ),
       ),
@@ -1024,13 +1054,9 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final session = row['session'] as Map?;
     final running = session?['state'] == 'running';
     final original = (session?['remainingSeconds'] as num?)?.toInt() ?? 0;
-<<<<<<< Updated upstream
-    final elapsed = running ? boardDrift(old) : 0;
-=======
     final elapsed = running && session?['_local'] != true ? boardDrift(old,session) : 0;
->>>>>>> Stashed changes
     final secs = (original - elapsed).clamp(0, 999999).toInt();
-    final offline = row['online'] != true;
+    final offline = !_online(row);
     final openTime = session?['openTime'] == true;
     final critical = running && !openTime && secs <= 60;
     final low = running && !openTime && secs <= 300;
@@ -1093,6 +1119,38 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   static const _navyLight = Color(0xff162238);
   static const _navyDark = Color(0xff0b1324);
 
+  Widget localLedgerNotice() {
+    if (!isOwner || (_localSess.isEmpty && _localInvoices.isEmpty)) return const SizedBox.shrink();
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day).millisecondsSinceEpoch;
+    final total = _localInvoices.where((i) => (i['paidAtMs'] as int) >= today)
+        .fold<num>(0, (sum, i) => sum + (i['total'] as num));
+    return Card(
+      child: ListTile(
+        dense: true,
+        leading: const Icon(Icons.wifi_tethering),
+        title: Text('أرشيف قديم غير مرحّل · تحصيل اليوم ${egpLabel(total)} · معلق ${_localSess.length}'),
+        subtitle: const Text('سجل محفوظ للرجوع إليه فقط؛ راجعه مع الإيراد ولا تحصّل مرتين'),
+        trailing: IconButton(icon: const Icon(Icons.receipt_long), tooltip: 'السجل المحلي',
+          onPressed: () => showDialog<void>(context: context, builder: (ctx) => AlertDialog(
+            title: const Text('السجل المحلي — غير مزامن'),
+            content: SizedBox(width: 500, child: ListView(shrinkWrap: true, children: [
+              for (final s in _localSess.values)
+                ListTile(title: Text('جهاز ${s['deviceId']} · ${s['ip']}'),
+                  subtitle: Text(s['state'] == 'ended' ? 'فاتورة معلقة · ${s['lockConfirmed'] == true ? 'قفل مؤكد' : 'قفل غير مؤكد'}' : 'جلسة محلية سارية'),
+                  trailing: Text(egpLabel(projectLocalSession(s, now.millisecondsSinceEpoch)['total']))),
+              for (final i in _localInvoices.reversed.take(50))
+                ListTile(title: Text('جهاز ${i['deviceId']} · تحصيل نقدي'),
+                  subtitle: Text(DateTime.fromMillisecondsSinceEpoch(i['paidAtMs'] as int).toLocal().toString().substring(0, 16)),
+                  trailing: Text(egpLabel(i['total']))),
+            ])),
+            actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إغلاق'))],
+          )),
+        ),
+      ),
+    );
+  }
+
   Widget desktopConsole(ColorScheme colors) {
     final now = DateTime.now();
     final time = savedAt;
@@ -1104,29 +1162,17 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         (stale && !validCachedSubscription(profile, now));
     final old = expired || stale || (age) > const Duration(seconds: 25);
     final shown = expired ? <Map<String, dynamic>>[] : devices;
-<<<<<<< Updated upstream
-    final online = shown.where((d) => d['online'] == true).length;
-    final offline = shown.where((d) => d['online'] != true).length;
-    final active = shown.where((d) => d['session'] != null).length;
-=======
     final online = shown.where(_online).length;
     final offline = shown.where((d) => !_online(d)).length;
     final active = shown.where((d) => _playing(d,old)).length;
->>>>>>> Stashed changes
     final free = shown
-        .where((d) => d['online'] == true && d['session'] == null)
+        .where((d) => _online(d) && d['session'] == null)
         .length;
     final filtered = shown.where((d) => switch (filter) {
-<<<<<<< Updated upstream
-      1 => d['online'] == true && d['session'] != null,
-      2 => d['online'] == true && d['session'] == null,
-      3 => d['online'] != true,
-=======
       1 => _playing(d,old),
       4 => d['session'] != null && !_playing(d,old),
       2 => _online(d) && d['session'] == null,
       3 => !_online(d),
->>>>>>> Stashed changes
       _ => true,
     }).toList();
     final stats = old ? null : summary;
@@ -1141,6 +1187,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 alarmBanner(colors),
+                localLedgerNotice(),
                 consoleStats(colors, stats, offline, active, free),
                 const SizedBox(height: 16),
                 consoleToolbar(colors),
@@ -1241,7 +1288,6 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
             ),
           ],
           const Spacer(),
-          action('ربط محلي', Icons.wifi_tethering, () => showLocalLinkSheet(context)),
           action('المخزن', Icons.inventory_2_outlined, openStock),
           if (hasPermission('revenue'))
             action('الإيراد', Icons.insights_outlined, openRevenue),
@@ -1340,14 +1386,6 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         const SizedBox(width: 12),
         cell(Icons.sports_esports_outlined, 'شغّالة دلوقتي', '$active', 0),
         const SizedBox(width: 12),
-<<<<<<< Updated upstream
-        cell(
-          Icons.account_balance_wallet_outlined,
-          'إيراد النهاردة',
-          stats == null ? '—' : egpLabel(stats['todayTotal']),
-          1,
-        ),
-=======
         if (hasPermission('revenue')) ...[
           cell(
             Icons.account_balance_wallet_outlined,
@@ -1359,7 +1397,6 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         ],
         cell(Icons.pending_actions_outlined, 'غير محصل',stats==null?'—':egpLabel(stats['outstandingSessions']),2),
         if(!isOwner) ...[const SizedBox(width:12), cell(Icons.schedule,'مدة ورديتي',shiftClock,0)],
->>>>>>> Stashed changes
       ],
     );
   }
@@ -1423,12 +1460,16 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
           icon: const Icon(Icons.refresh, size: 18),
           label: const Text('تحديث'),
         ),
-        const SizedBox(width: 8),
-        FilledButton.tonalIcon(
-          onPressed: openSearch,
-          icon: const Icon(Icons.wifi_find_outlined, size: 18),
-          label: const Text('ربط الأجهزة'),
-        ),
+        // Device linking is a LAN operation (scan + FTP) — only on the native apps (phone/desktop),
+        // never on the web dashboard, which can't reach the shop LAN. Keep the board clean on the web.
+        if (!kIsWeb) ...[
+          const SizedBox(width: 8),
+          FilledButton.tonalIcon(
+            onPressed: openSearch,
+            icon: const Icon(Icons.wifi_find_outlined, size: 18),
+            label: const Text('ربط الأجهزة'),
+          ),
+        ],
       ],
     );
   }
@@ -1496,16 +1537,10 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final canStart = row['online'] == true || row['isVirtual'] == true;
     final sid = (session?['id'] as num?)?.toInt();
     final openTime = session?['openTime'] == true;
-<<<<<<< Updated upstream
-    final bill = liveSession(session, boardDrift(old));
-    // Active (running/ending) cards glow in their status colour; idle/offline stay calm.
-    final lively = session != null && row['online'] == true;
-=======
     final bill = liveSession(session, session?['_local'] == true ? 0 : boardDrift(old,session));
     // Active (running/ending) cards glow in their status colour; idle/offline stay calm.
     final lively = session != null && _online(row);
     final onTap = deviceCardAction(row, old);
->>>>>>> Stashed changes
     return Container(
       decoration: BoxDecoration(
         color: Theme.of(context).cardTheme.color,
@@ -1618,15 +1653,6 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                     label: openTime ? 'وقت مفتوح' : null,
                   ),
                 ),
-<<<<<<< Updated upstream
-                const SizedBox(width: 8),
-                SizedBox(
-                  height: 46,
-                  child: OutlinedButton(
-                    onPressed: sid == null ? null : () => quickExtend(sid, 15),
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-=======
                 const SizedBox(height: 16),
                 Row(
                   children: [
@@ -1637,7 +1663,6 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
                       ),
->>>>>>> Stashed changes
                     ),
                     const SizedBox(width: 8),
                     if (session != null)
@@ -1729,16 +1754,6 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         (stale && !validCachedSubscription(profile, now));
     final old = expired || stale || age > const Duration(seconds: 25);
     final shown = expired ? <Map<String, dynamic>>[] : devices;
-<<<<<<< Updated upstream
-    final online = shown.where((d) => d['online'] == true).length;
-    final active = shown.where((d) => d['session'] != null).length;
-    final filtered = shown
-        .where(
-          (d) => switch (filter) {
-            1 => d['online'] == true && d['session'] != null,
-            2 => d['online'] == true && d['session'] == null,
-            3 => d['online'] != true,
-=======
     final online = shown.where(_online).length;
     final active = shown.where((d) => _playing(d,old)).length;
     final filtered = shown
@@ -1748,7 +1763,6 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
             4 => d['session'] != null && !_playing(d,old),
             2 => _online(d) && d['session'] == null,
             3 => !_online(d),
->>>>>>> Stashed changes
             _ => true,
           },
         )
@@ -1760,16 +1774,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         padding: const EdgeInsets.fromLTRB(12, 14, 12, 24),
         children: [
           alarmBanner(colors),
-          Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: OutlinedButton.icon(
-              onPressed: () => showLocalLinkSheet(context),
-              icon: const Icon(Icons.wifi_tethering),
-              label: const Text('ربط جهاز محليًا (ارفع البايلود من الفون)'),
-              style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 12)),
-            ),
-          ),
+          localLedgerNotice(),
           if (old)
             Card(
               child: ListTile(
@@ -1791,7 +1796,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                 ),
               ),
             ),
-          if (license?['required'] == true &&
+          if (isOwner && license?['required'] == true &&
               (license?['canStartSessions'] != true ||
                   license?['status'] == 'grace' ||
                   (license?['daysLeft'] as num? ?? 99) <= 5))
@@ -1837,14 +1842,11 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
               if (hasPermission('revenue')) stat(
                 colors,
                 Icons.account_balance_wallet_outlined,
-<<<<<<< Updated upstream
-                stats == null ? '—' : egpLabel(stats['todayTotal']),
-                'إيراد اليوم',
-=======
                 stats?['todayTotal'] == null ? '—' : egpLabel(stats!['todayTotal']),
                 'فواتير اليوم (إيراد مسجل)',
->>>>>>> Stashed changes
               ),
+              stat(colors, Icons.pending_actions_outlined, stats == null ? '—' : egpLabel(stats['outstandingSessions']), 'حسابات جلسات غير محصلة', tone: 2),
+              if(!isOwner) stat(colors, Icons.schedule, shiftClock, 'مدة ورديتي'),
               stat(
                 colors,
                 Icons.schedule,
@@ -1982,6 +1984,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   }
 
   String? get subscriptionWarning {
+    if (!isOwner) return null;
     final shop = profile?['shop'] as Map?;
     if (shop == null) return null;
     if (shop['expired'] == true) {
@@ -2169,6 +2172,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   }
 
   void openSubscription() {
+    if (!isOwner) return;
     final client = api;
     if (client == null) return;
     pushScreen(SubscriptionScreen(api: client, onChanged: refresh));
@@ -2351,7 +2355,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
               margin: EdgeInsets.zero,
               child: Column(
                 children: [
-                  ListTile(
+                  if (isOwner) ListTile(
                     leading: iconChip(
                       Theme.of(context).colorScheme,
                       Icons.workspace_premium_outlined,
@@ -2412,17 +2416,11 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final session = row['session'] as Map?;
     final running = session?['state'] == 'running';
     final original = (session?['remainingSeconds'] as num?)?.toInt() ?? 0;
-<<<<<<< Updated upstream
-    final elapsed = running ? boardDrift(old) : 0;
-    final secs = (original - elapsed).clamp(0, 999999);
-    final bill = liveSession(session, boardDrift(old));
-=======
     final elapsed = running && session?['_local'] != true ? boardDrift(old,session) : 0;
     final secs = (original - elapsed).clamp(0, 999999);
     final bill = liveSession(session, session?['_local'] == true ? 0 : boardDrift(old,session));
->>>>>>> Stashed changes
     final secsInt = bill.remaining;
-    final offline = row['online'] != true;
+    final offline = !_online(row);
     final openTime = session?['openTime'] == true;
     // Low-time warning tiers (ignored for open-time sessions, which have no end).
     final critical = running && !openTime && secsInt <= 60;
@@ -2618,6 +2616,13 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
           ) ==
           true;
 
+  String get shiftClock {
+    final opened = DateTime.tryParse('${summary?['shiftOpenedAt']}');
+    if(opened==null) return 'لا توجد وردية مفتوحة باسمك';
+    final minutes = DateTime.now().difference(opened).inMinutes.clamp(0,999999).toInt();
+    return '${minutes ~/ 60} س ${minutes % 60} د';
+  }
+
   bool get isOwner => (profile?['user'] as Map?)?['role'] == 'owner';
 
   bool get isPlatform => (profile?['user'] as Map?)?['role'] == 'platform';
@@ -2674,12 +2679,8 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     setState(() => _starting.add(row['id']));
     try {
       final res = await call('/api/devices/${row['id']}/session', request);
-<<<<<<< Updated upstream
-      if (res != null && res['id'] != null) {
-=======
       if (mounted && initiatingClient == api && res != null && res['id'] != null) {
         unawaited(reportLocalStatus());
->>>>>>> Stashed changes
         if (mounted) setState(() {
           boardRevision++;
           final fresh = {...res, '_sampleAtMs':DateTime.now().millisecondsSinceEpoch};
@@ -2699,25 +2700,6 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   Future<void> showSession(Map<String, dynamic> row, String name) async {
     final client = api;
     final id = ((row['session'] as Map?)?['id'] as num?)?.toInt();
-<<<<<<< Updated upstream
-    if (client == null || id == null || id <= 0) return;
-    final changed = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Theme.of(context).cardTheme.color,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-      ),
-      builder: (_) => SessionSheet(
-        api: client,
-        sessionId: id,
-        deviceName: name,
-        isOwner: isOwner,
-        sync: sync,
-      ),
-    );
-    if (changed == true) unawaited(refresh());
-=======
     if (_deviceDialogOpen || client == null || id == null || id <= 0) return;
     _deviceDialogOpen = true;
     try {
@@ -2744,6 +2726,6 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         unawaited(refresh());
       }
     }
->>>>>>> Stashed changes
   }
+
 }

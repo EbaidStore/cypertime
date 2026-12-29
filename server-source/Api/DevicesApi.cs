@@ -89,6 +89,7 @@ public static class DevicesApi
             if (!ctx.Can(Services.Perms.Devices)) return Forbid();
             if (string.IsNullOrWhiteSpace(req.Name) || req.Name.Trim().Length > 80)
                 return CustomerApi.Error("اسم الجهاز مطلوب (حتى 80 حرف)");
+            if (req.SortOrder is < 0 or > 100000) return CustomerApi.Error("ترتيب الجهاز غير صحيح");
             if (!ValidRate(req.HourlyRate) || !ValidRate(req.DoubleRate, true) || !ValidRate(req.MultiRate, true) || req.DefaultMinutes is < 1 or > 600)
                 return CustomerApi.Error("راجع الأسعار والمدة الافتراضية");
             await using var tx = await db.Database.BeginTransactionAsync();
@@ -115,7 +116,7 @@ public static class DevicesApi
                 MultiRate = req.MultiRate is decimal mr && mr > 0 ? Money.ToPiastres(mr) : null,
                 DefaultMinutes = req.DefaultMinutes ?? 60,
                 Notes = req.Notes,
-                SortOrder = maxOrder + 1
+                SortOrder = req.SortOrder ?? maxOrder + 1
             };
             db.Devices.Add(device);
             await db.SaveChangesAsync();
@@ -130,6 +131,7 @@ public static class DevicesApi
             await ShiftApi.LockAsync(db);
             var d = await db.Devices.FindAsync(id);
             if (d == null || !d.Active) return NotFound();
+            if (req.SortOrder is < 0 or > 100000) return CustomerApi.Error("ترتيب الجهاز غير صحيح");
             if (!ValidRate(req.HourlyRate) || !ValidRate(req.DoubleRate, true) || !ValidRate(req.MultiRate, true) || req.DefaultMinutes is < 1 or > 600)
                 return CustomerApi.Error("راجع الأسعار والمدة الافتراضية");
             if(!ValidTiers(req.HourlyRate??Money.Egp(d.HourlyRate),req.DoubleRate??(d.DoubleRate is int dr?Money.Egp(dr):null),req.MultiRate??(d.MultiRate is int mr?Money.Egp(mr):null))) return CustomerApi.Error("راجع ترتيب أسعار اللعب");
@@ -144,6 +146,10 @@ public static class DevicesApi
                 if (!await ReserveName(db, name, d.Id)) return CustomerApi.Error("فيه جهاز بنفس الاسم", 409);
                 d.Name = name;
             }
+            if ((req.Type != null && req.Type != d.Type) || (req.Ip != null && req.Ip.Trim() != d.Ip) || (req.Port != null && req.Port != d.Port) || (req.Token != null && req.Token.Trim() != d.Token) || (req.IsVirtual is bool iv && iv != d.IsVirtual))
+            {
+                d.RelayKey=null; d.RelaySeenAt=null; d.PairedAt=null; d.Online=false; d.LastHeartbeatAt=null; d.LastSeenAt=null; d.InputLockReportedAt=null;
+            }
             if (req.Type is "pc" or "ps5" or "ps4" or "billiard") d.Type = req.Type;
             if (req.Ip != null) d.Ip = string.IsNullOrWhiteSpace(req.Ip) ? null : req.Ip.Trim();
             if (req.Port is int p && p > 0) d.Port = p;
@@ -151,6 +157,7 @@ public static class DevicesApi
             if (req.DoubleRate is decimal dbl) d.DoubleRate = dbl > 0 ? Money.ToPiastres(dbl) : null;
             if (req.MultiRate is decimal multi) d.MultiRate = multi > 0 ? Money.ToPiastres(multi) : null;
             if (req.DefaultMinutes is int dm && dm > 0) d.DefaultMinutes = dm;
+            if (req.SortOrder is int order) d.SortOrder = order;
             if (req.IsVirtual is bool v) d.IsVirtual = v;
             if(req.Active==false && await db.Bookings.AnyAsync(x=>x.DeviceId==id && x.State=="reserved" && x.EndAt>Clock.Now)) return CustomerApi.Error("راجع الحجوزات القادمة قبل تعطيل الجهاز",409);
             if (req.Active is bool a) d.Active = a;
@@ -303,7 +310,8 @@ public static class DevicesApi
             await ShiftApi.LockAsync(db);
             var d = await db.Devices.FindAsync(id);
             if (d == null) return NotFound();
-            d.PairedAt = null;
+            if (await db.Sessions.AnyAsync(x=>x.DeviceId==id && (x.State=="running" || x.State=="paused" || x.State=="ended"))) return CustomerApi.Error("حصّل الجلسة قبل فك الربط",409);
+            d.PairedAt = null; d.RelayKey=null; d.RelaySeenAt=null;
             d.Token = null;
             d.TokenHint = null;
             await db.SaveChangesAsync();
