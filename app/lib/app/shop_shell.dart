@@ -40,6 +40,13 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   final Map<int, Map<String, dynamic>> _localSess = {};
   final List<Map<String, dynamic>> _localInvoices = []; // completed local sessions (today's local revenue)
   final Map<int, int> _pendingBill = {}; // deviceId → piastres owed, shown on the console until cleared
+  // Scale control: with up to ~1000 consoles we never open 1000 FTP sockets at once. We walk them in
+  // bounded batches, and a console that keeps failing its probe is backed off (checked less often) so a
+  // room full of powered-off consoles doesn't stall the cycle for the ones that are actually on.
+  static const int _probeBatch = 40; // max concurrent LAN connections per sweep step
+  final Map<int, int> _probeMiss = {}; // deviceId → consecutive probe failures
+  final Map<int, int> _probeSkip = {}; // deviceId → cycles to skip before re-probing a dead console
+  int _reportCycle = 0;
   static const _localKey = 'ct-local-sessions-v1';
   // Out-of-control alarms: a siren + a banner when a device drops or is tampered with.
   List<Map<String, dynamic>> alarms = [];
@@ -241,16 +248,15 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
             (d['ip']?.toString().isNotEmpty ?? false))
         .toList();
     if (targets.isEmpty) return;
+    final cycle = ++_reportCycle;
     final reports = <Map<String, dynamic>>[];
-    await Future.wait(targets.map((d) async {
+
+    // Drive ONE console: lock it unless a paid session is running with time left. Re-asserted every
+    // cycle, so a console that rebooted re-locks itself and "no play without paid time" holds even
+    // though the server can't reach the console.
+    Future<void> drive(Map<String, dynamic> d) async {
       final type = '${d['type']}';
       final ip = d['ip'].toString();
-      final alive = await _probeConsole(ip, type);
-      reports.add({'id': d['id'], 'online': alive});
-      if (!alive) return;
-      // Drive the console DIRECTLY over the LAN (no server in the control path): lock it unless a paid
-      // session is running with time left. Re-asserted every cycle, so a console that rebooted re-locks
-      // itself and "no play without paid time" holds even though the server can't reach the console.
       final session = d['session'] as Map?;
       final rem = (session?['remainingSeconds'] as num?)?.toInt() ?? 0;
       final state = '${session?['state'] ?? ''}';
@@ -258,10 +264,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
       final did = (d['id'] as num?)?.toInt();
       final bill = running ? 0 : (_pendingBill[did] ?? 0);
       final console = LocalConsole(
-          ip: ip,
-          type: type,
-          fileMode: true,
-          deviceName: '${d['name'] ?? ''}');
+          ip: ip, type: type, fileMode: true, deviceName: '${d['name'] ?? ''}');
       try {
         await console.agentApply(
             locked: !running, seconds: running ? rem : 0, billPiastres: bill);
@@ -269,7 +272,42 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
       } finally {
         console.dispose();
       }
-    }));
+    }
+
+    // Split into consoles to probe this cycle and ones we're backing off (powered-off / unreachable),
+    // so a big room doesn't open all sockets at once nor keep hammering dead consoles every sweep.
+    final toProbe = <Map<String, dynamic>>[];
+    for (final d in targets) {
+      final id = (d['id'] as num?)?.toInt() ?? -1;
+      final skip = _probeSkip[id] ?? 0;
+      if (skip > 0) {
+        _probeSkip[id] = skip - 1;
+        reports.add({'id': d['id'], 'online': false}); // known-dead, no socket spent
+      } else {
+        toProbe.add(d);
+      }
+    }
+
+    // Probe + drive in bounded batches so at most _probeBatch LAN connections are open at a time.
+    for (var i = 0; i < toProbe.length; i += _probeBatch) {
+      final slice = toProbe.sublist(
+          i, (i + _probeBatch).clamp(0, toProbe.length));
+      await Future.wait(slice.map((d) async {
+        final id = (d['id'] as num?)?.toInt() ?? -1;
+        final alive = await _probeConsole(d['ip'].toString(), '${d['type']}');
+        reports.add({'id': d['id'], 'online': alive});
+        if (alive) {
+          _probeMiss[id] = 0;
+          _probeSkip[id] = 0;
+          await drive(d);
+        } else {
+          final miss = (_probeMiss[id] ?? 0) + 1;
+          _probeMiss[id] = miss;
+          _probeSkip[id] = miss.clamp(1, 6); // back off up to ~6 sweeps (~90s) for dead consoles
+        }
+      }));
+    }
+    if (cycle != _reportCycle) return; // a newer sweep started; let it report
     // Only report when we actually reached at least one console (i.e. this device is on the shop
     // LAN); otherwise an off-site phone would wrongly mark every console offline.
     if (!reports.any((r) => r['online'] == true)) return;
@@ -1834,9 +1872,13 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final stats = old ? null : summary;
     return RefreshIndicator(
       onRefresh: refresh,
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(12, 14, 12, 24),
-        children: [
+      child: CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(12, 14, 12, 0),
+            sliver: SliverList(
+              delegate: SliverChildListDelegate([
           alarmBanner(colors),
           // LAN linking belongs on the phone/desktop apps, not the web dashboard.
           if (!kIsWeb)
@@ -2005,25 +2047,42 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
               padding: EdgeInsets.all(14),
               child: Text('مفيش أجهزة بالفِلتر ده'),
             ),
-          for (var i = 0; i < filtered.length; i += columns)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: IntrinsicHeight(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (var j = 0; j < columns; j++) ...[
-                      if (j > 0) const SizedBox(width: 10),
-                      Expanded(
-                        child: i + j < filtered.length
-                            ? deviceCard(filtered[i + j], old, colors)
-                            : const SizedBox.shrink(),
+              ]),
+            ),
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            sliver: SliverList(
+              delegate: SliverChildBuilderDelegate(
+                (context, r) {
+                  final i = r * columns;
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: IntrinsicHeight(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (var j = 0; j < columns; j++) ...[
+                            if (j > 0) const SizedBox(width: 10),
+                            Expanded(
+                              child: i + j < filtered.length
+                                  ? deviceCard(filtered[i + j], old, colors)
+                                  : const SizedBox.shrink(),
+                            ),
+                          ],
+                        ],
                       ),
-                    ],
-                  ],
-                ),
+                    ),
+                  );
+                },
+                childCount: (filtered.length + columns - 1) ~/ columns,
               ),
             ),
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 24),
+            sliver: SliverList(
+              delegate: SliverChildListDelegate([
           if (isOwner && api != null) ...[
             StorefrontCard(api: api!),
             const SizedBox(height: 6),
@@ -2034,6 +2093,9 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
               icon: const Icon(Icons.wifi_find),
               label: const Text('إضافة جهاز أو اكتشافه على الواي فاي'),
             ),
+              ]),
+            ),
+          ),
         ],
       ),
     );
