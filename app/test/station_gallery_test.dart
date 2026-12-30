@@ -12,7 +12,7 @@ class _GalleryState extends FakeState {
   Map<String, dynamic> summary() => {...super.summary(), 'outstandingSessions':57.5,'todayTotal':1460.0};
 }
 void main(){
-  for (final width in [390,1180]) {
+  for (final width in [390,1180,1366]) {
     testWidgets('Activity gallery at $width', (tester) async {
       final state=_GalleryState();
       state.alarms.clear();
@@ -29,7 +29,7 @@ void main(){
       }];
       FakeApi.sharedFakeState=state;
       FlutterSecureStorage.setMockInitialValues({'cybertime-server':'https://fixture.invalid'});
-      tester.view.physicalSize=Size(width.toDouble(),width==390 ? 1640 : 940);
+      tester.view.physicalSize=Size(width.toDouble(),width==390 ? 1640 : width==1366 ? 768 : 940);
       tester.view.devicePixelRatio=1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
@@ -37,16 +37,16 @@ void main(){
       final key=GlobalKey();
       await tester.pumpWidget(RepaintBoundary(key:key,child:CyberCafeApp(apiFactory:(origin,{token})=>FakeApi(origin,token:token))));
       await tester.pumpAndSettle();
+      final context=tester.element(find.byType(ShopScreen));
+      await tester.runAsync(() async {
+        for(final kind in kinds) {
+          await precacheImage(AssetImage('assets/stations/$kind.webp'),context).timeout(const Duration(seconds:5));
+        }
+      });
       await tester.enterText(find.byType(TextField).at(0),'demo-owner');
       await tester.enterText(find.byType(TextField).at(1),'not-a-real-password');
       await tester.tap(find.text('دخول'));
       await tester.pumpAndSettle();
-      final context=tester.element(find.byType(ShopScreen));
-      await tester.runAsync(() async {
-        for(final kind in kinds) {
-          await precacheImage(AssetImage('assets/stations/$kind.webp'),context);
-        }
-      });
       await tester.pumpAndSettle();
       expect(tester.takeException(),isNull);
       expect(find.byType(DeviceArtwork),findsNWidgets(8));

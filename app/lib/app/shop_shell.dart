@@ -14,7 +14,7 @@ class ShopScreen extends StatefulWidget {
 }
 
 class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
-  final server = TextEditingController(text: defaultServer);
+  final server = TextEditingController();
   final username = TextEditingController();
   final password = TextEditingController();
   final shopName = TextEditingController();
@@ -65,6 +65,52 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   int ticks = 0;
   int generation = 0;
   int boardRevision = 0;
+  int? _latency;
+  int _probeId = 0;
+  bool? _reachable;
+  bool _checking = false, _refreshAgain = false;
+  DateTime? _lastExtras, _lastPull;
+  ShopApi? _extrasClient;
+  bool get _fresh => !stale && validatedAt != null &&
+      DateTime.now().difference(validatedAt!).inSeconds < 25;
+
+  Future<void> _bindAccount(ShopApi client, Map me) async {
+    final shop = (me['shop'] as Map?)?['id'];
+    final user = (me['user'] as Map?)?['id'];
+    if (shop == null || user == null) return;
+    final scope = '${client.origin}:$shop:$user';
+    if (scope == _syncScope) return;
+    _retiredSync.add(sync);
+    _syncScope = scope;
+    sync = _newSync(scope)..markOffline();
+    syncCache = SyncCache(storage, scope: scope);
+    await Future.wait([syncCache.load(), sync.refreshCounts()]);
+  }
+
+  Future<void> _extras(ShopApi client, int guard) async {
+    if (identical(_extrasClient,client)) return;
+    _extrasClient = client;
+    _lastExtras = DateTime.now();
+    Future<dynamic> optional(String path) async {
+      try { return await client.request(path, timeout: client.readTimeout); }
+      catch (_) { return null; }
+    }
+    try {
+      final results = await Future.wait([
+        optional('/api/reports/summary'), optional('/api/license/status'),
+        optional('/api/alarms?open=true'),
+      ]);
+      if (!mounted || generation != guard || client != api || stale) return;
+      setState(() {
+        summary = results[0] is Map<String,dynamic> ? results[0] : null;
+        if (results[1] is Map<String,dynamic>) license = results[1];
+        if (results[2] is List) alarms = results[2];
+      });
+      if (results[2] is List) handleAlarms();
+    } finally {
+      if (identical(_extrasClient,client)) _extrasClient = null;
+    }
+  }
   // Server discovery: the address is found automatically; typing it is an advanced option only.
   late final locator = ServerLocator(storage);
   Map<String, dynamic>? license;
@@ -79,17 +125,17 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     // Surface how many offline ops are waiting/failed as soon as the app opens.
     unawaited(sync.refreshCounts());
     unawaited(restore().then((_) {
-      if (api != null) return null;
+      if (api != null || router!=null) return null;
       // Under `flutter test` the LAN discovery scan never completes and its spinner would stop
       // pumpAndSettle from settling, so read the saved server address directly instead.
       return _inTest ? _useSavedServerForTest() : locate();
     }));
-    unawaited(checkAppUpdate());
+
     // In widget tests a 1-second repeating setState would stop pumpAndSettle from ever settling,
     // so the periodic clock is skipped under `flutter test`; production always runs it.
     if (!_inTest) {
       timer = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (!mounted || api == null) return;
+        if (!mounted || api == null || preparing || router!=null) return;
         if (!foreground) { if (ticks++ % 5 == 0) unawaited(reportLocalStatus()); return; }
         // Only repaint the live clock when a session is actually counting down.
         // When every device is idle/paused/open-time there is nothing to tick, so we
@@ -100,7 +146,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
           return s is Map && s['state'] == 'running';
         });
         if (counting) setState(() {});
-        if (ticks % 5 == 0) unawaited(refresh());
+        if (ticks % (api!.local ? 2 : 5) == 0 && !refreshing) unawaited(refresh());
         if (ticks % 5 == 0) unawaited(reportLocalStatus());
         ticks++;
       });
@@ -119,7 +165,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     foreground = state == AppLifecycleState.resumed;
-    if (foreground) {
+    if (foreground && router==null && !preparing) {
       unawaited(refresh());
       unawaited(reportLocalStatus());
     }
@@ -155,9 +201,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
             ? 'windows'
             : null;
     if (platform == null) return;
-    final base = defaultServer.isNotEmpty
-        ? defaultServer
-        : (api?.origin.origin ?? '');
+    final base = api?.origin.origin ?? '';
     if (base.isEmpty) return;
     try {
       final info = await ShopApi(Uri.parse(base)).request(
@@ -172,7 +216,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
       final ver = info['version']?.toString() ?? '';
       final notes = info['notes']?.toString() ?? '';
       final mandatory = kAppBuild < minBuild;
-      if (!mounted) return;
+      if (!mounted || api?.origin.origin != base) return;
       await _showUpdateDialog(ver, notes, url, mandatory);
     } catch (_) {
       // Update check never blocks using the app; ignore network/parse errors.
@@ -255,7 +299,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
 
   Future<void> reportLocalStatus() async {
     final client = api;
-    if (kIsWeb || !hasPermission('sessions') || _reportingLocal || client == null) return;
+    if (router!=null || preparing || kIsWeb || !hasPermission('sessions') || _reportingLocal || client == null) return;
     _reportingLocal = true;
     final guard = generation;
     try {
@@ -311,6 +355,10 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
 
   Future<void> restore() async {
     try {
+      if(!kIsWeb){
+        router=await RouterDrawer.load();
+        if(router!=null)return;
+      }
       final raw = await storage.read(key: storageKey);
       if (!mounted || raw == null) return;
       final data = jsonDecode(raw) as Map<String, dynamic>;
@@ -330,6 +378,17 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         token: data['token'] as String,
       );
       final cachedProfile = data['profile'] as Map<String, dynamic>;
+      if (kIsWeb && restored.origin.origin != Uri.base.origin) return;
+      final pinned = await storage.read(key: serverStorageKey);
+      if (!mounted) return;
+      if (pinned != null && pinned.isNotEmpty &&
+          Uri.tryParse(pinned)?.hasAuthority == true && Uri.parse(pinned).origin != restored.origin.origin) {
+        await storage.delete(key: storageKey);
+        return;
+      }
+      server.text = restored.origin.origin;
+      await _bindAccount(restored, cachedProfile);
+      if (!mounted) return;
       final cachedDevices = (data['devices'] as List)
           .cast<Map<String, dynamic>>();
       setState(() {
@@ -337,6 +396,8 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         profile = cachedProfile;
         devices = cachedDevices;
         savedAt = time;
+        validatedAt = null;
+        sync.markOffline();
       });
       unawaited(refresh());
     } catch (_) {
@@ -364,12 +425,17 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
       searching = false;
       if (found != null) server.text = found;
     });
+    if (found == null && !kIsWeb && mounted) setState(() => advanced = true);
+    if (found != null && !_inTest) unawaited(_probeServer());
   }
 
   Future<void> login() async {
-    if (loading) return;
+    if (loading || searching) return;
+    ++_probeId;
+    _checking = false;
     if (server.text.trim().isEmpty) {
       setState(() {
+        serverPanel=!kIsWeb;
         advanced = true;
         error = 'مالقيناش سيرفر المحل على الشبكة. اتأكد إن الجهاز على واي فاي المحل، أو اكتب العنوان.';
       });
@@ -392,9 +458,11 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     });
     try {
       final origin = ShopApi.parseOrigin(
-        server.text,
-        allowLocalHttp: allowLocalHttp,
+        server.text, allowLocalHttp: allowLocalHttp,
       );
+      if (kIsWeb && origin.origin != Uri.base.origin) {
+        throw const FormatException('افتح صفحة السيرفر المطلوب مباشرة.');
+      }
       final res =
           await widget
                   .apiFactory(origin)
@@ -420,9 +488,10 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
           user['role'] != 'cashier' &&
           user['role'] != 'platform')
         throw const FormatException('استخدم حساب صاحب محل أو استاف');
-      await locator.remember(origin.toString().replaceAll(RegExp(r'/$'), ''));
+      await locator.remember(origin.toString());
       if (!mounted) return;
       password.clear();
+      server.text = origin.toString();
       setState(() {
         api = widget.apiFactory(origin, token: res['token'] as String);
         profile = res;
@@ -474,8 +543,24 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   Future<void> clear({String? reason}) async {
     stationFilter = null;
     if (!mounted) return;
+    final oldCache = syncCache;
+    syncCache = SyncCache(storage);
     setState(() {
       ++generation;
+      _lastExtras = _lastPull = null;
+      _latency = null;
+      _refreshAgain = false;
+      _reachable = null;
+      _checking = false;
+      _probeId++;
+      _updateChecked = false;
+      summary = license = null;
+      alarms = [];
+      _sirened.clear();
+      _dismissed.clear();
+      _alarmsSeeded = false;
+      filter = 0;
+      entry = 'login';
       _localSess.clear();
       _localInvoices.clear();
       _localKey = null;
@@ -494,74 +579,56 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     });
     try {
       await storage.delete(key: storageKey);
-      await syncCache.clear();
+      await oldCache.clear();
     } catch (_) {
       if (mounted) setState(() => error = 'تعذر مسح بيانات الدخول المحفوظة');
     }
   }
 
   Future<void> refresh() async {
+    if(router!=null || preparing)return;
     final client = api;
     final guard = generation;
     final revision = boardRevision;
-    if (!mounted || refreshing || client == null) return;
+    if (!mounted || client == null) return;
+    if (refreshing) { _refreshAgain = true; return; }
     setState(() => refreshing = true);
+    final watch = Stopwatch()..start();
     try {
-      final me = await client.request('/api/auth/me') as Map<String, dynamic>;
-      final rows = (await client.request('/api/devices') as List)
-          .cast<Map<String, dynamic>>();
-      final sampleAt = DateTime.now();
-      if (!mounted || generation != guard) return;
-      Map<String, dynamic>? stats;
-      try {
-        stats = await client.request(
-          '/api/reports/summary',
-        ) as Map<String, dynamic>;
-      } catch (_) {
-        /* This optional endpoint is absent from the demo. */
-      }
-      Map<String, dynamic>? lic;
-      try {
-        final res = await client.request('/api/license/status');
-        if (res is Map<String, dynamic>) lic = res;
-      } catch (_) {}
-      List<Map<String, dynamic>> openAlarms = alarms;
-      try {
-        final res = await client.request('/api/alarms?open=true');
-        if (res is List) openAlarms = res.cast<Map<String, dynamic>>();
-      } catch (_) {}
-      if (!mounted || generation != guard) return;
-      await _loadLocal(client, me, guard);
-      if (!mounted || generation != guard) return;
+      final responses = await Future.wait<dynamic>([
+        client.request('/api/auth/me', timeout: client.readTimeout),
+        client.request('/api/devices', timeout: client.readTimeout),
+      ]);
+      final me = responses[0] as Map<String,dynamic>;
+      final rows = (responses[1] as List).cast<Map<String,dynamic>>();
       final now = DateTime.now();
-      final scope = '${client.origin}:${(me['shop'] as Map?)?['id']}:${(me['user'] as Map?)?['id']}';
-      if (scope != _syncScope) {
-        _retiredSync.add(sync);
-        _syncScope = scope;
-        sync = _newSync(scope);
-        syncCache = SyncCache(storage, scope: scope);
-        await syncCache.load();
-        if (!mounted || generation != guard) return;
-        unawaited(sync.refreshCounts());
-      }
+      watch.stop();
+      if (!mounted || generation != guard || api != client) return;
+      if (revision != boardRevision) { _refreshAgain = true; return; }
+      await _bindAccount(client, me);
+      if (!mounted || generation != guard || api != client) return;
+      if (revision != boardRevision) { _refreshAgain = true; return; }
+      final returning = stale;
       setState(() {
-        summary = stats;
-        license = lic;
         profile = me;
-        if (revision == boardRevision) devices = rows;
-        alarms = openAlarms;
-        savedAt = now;
-        if (revision == boardRevision) validatedAt = sampleAt;
+        devices = rows;
+        savedAt = validatedAt = now;
         stale = false;
         error = null;
-
+        _latency = watch.elapsedMilliseconds;
       });
-      handleAlarms();
-      // A successful refresh proves the server is reachable → drain any queued offline ops
-      // (in order, idempotent). markOnline flips the banner and replays the queue.
-      unawaited(sync.markOnline(client));
-      // Keep the offline mirror (devices, café menu, settings, customers) warm for when the net drops.
-      unawaited(syncCache.pull(client));
+      if (!_inTest) unawaited(checkAppUpdate());
+      if (returning || _lastExtras == null || now.difference(_lastExtras!).inSeconds >= 5) {
+        unawaited(_extras(client,guard));
+      }
+      unawaited(_loadLocal(client, me, guard));
+      if (_syncScope != 'unbound') {
+        unawaited(sync.markOnline(client));
+        if (returning || _lastPull == null || now.difference(_lastPull!).inSeconds >= 20) {
+          _lastPull = now;
+          unawaited(syncCache.pull(client));
+        }
+      }
       // Cache only fields this preview displays; never store payload tokens or billing records.
       if (revision != boardRevision) return;
       final snapshot = rows
@@ -591,7 +658,8 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
             'origin': client.origin.toString(),
             'token': client.token,
             'profile': {
-              'user': {'role': (me['user'] as Map)['role'], 'id': (me['user'] as Map)['id']},
+              'user': {'role': (me['user'] as Map)['role'], 'id': (me['user'] as Map)['id'],
+                'permissions': [if (((me['user'] as Map)['permissions'] as List?)?.contains('items') == true) 'items']},
               'shop': {
                 for (final key in ['id', 'name', 'expiresAt'])
                   key: (me['shop'] as Map)[key],
@@ -622,7 +690,13 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         });
       }
     } finally {
-      if (mounted && generation == guard) setState(() => refreshing = false);
+      if (mounted && generation == guard) {
+        setState(() => refreshing = false);
+        if (_refreshAgain) {
+          _refreshAgain = false;
+          unawaited(refresh());
+        }
+      }
     }
   }
 
@@ -630,6 +704,33 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     if (loading) return;
     final client = api;
     setState(() => loading = true);
+    final bound = sync;
+    if (_syncScope != 'unbound') {
+      await bound.refreshCounts();
+      if (!mounted || client != api || bound != sync) {
+        if (mounted) setState(() => loading = false);
+        return;
+      }
+      if (bound.storageError.value || bound.pending.value > 0 || bound.failed.value > 0) {
+        final leave = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('التسليم لسه مش مؤكّد'),
+            content: Text(bound.storageError.value
+                ? 'تعذر فحص الطلبات المحفوظة. الخروج مش هيقفل الوردية.'
+                : 'فيه ${bound.pending.value} طلب معلّق و${bound.failed.value} مرفوض. الخروج مش هيسلّم الوردية. لازم ترجع بنفس الحساب على نفس الجهاز عشان تراجع الطلبات.'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('خروج فقط')),
+              FilledButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('الرجوع للمزامنة')),
+            ],
+          ),
+        );
+        if (leave != true || !mounted || client != api || bound != sync) {
+          if (mounted) setState(() => loading = false);
+          return;
+        }
+      }
+    }
     var remote = false;
     try {
       await client?.request('/api/auth/logout', body: {});
@@ -664,12 +765,64 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     }
   }
 
+  RouterDrawer? router;
+  bool preparing=false, serverPanel=false;
+  Future<void> enterRouter()async{
+    final current=api;
+    if(current==null || preparing || router!=null || profile==null)return;
+    String first='',second='';
+    final code=await showDialog<String>(context:context,builder:(ctx)=>AlertDialog(
+      scrollable:true,title:const Text('شغل على الراوتر'),
+      content:Column(mainAxisSize:MainAxisSize.min,children:[
+        const Text('افتح وردية فاضية باسمك. الجهاز ده هيبقى الكاشير الوحيد لحد المزامنة. لازم راوتر المحل وجهاز PS4 مربوط. مدة التشغيل ١٢ ساعة. احتفظ بالرمز لفتح الوردية بدون نت.'),
+        const SizedBox(height:12),
+        TextField(obscureText:true,keyboardType:TextInputType.number,onChanged:(v)=>first=asciiDigits(v),
+          decoration:const InputDecoration(labelText:'رمز الوردية من ٦ إلى ١٠ أرقام')),
+        const SizedBox(height:12),
+        TextField(obscureText:true,keyboardType:TextInputType.number,onChanged:(v)=>second=asciiDigits(v),
+          decoration:const InputDecoration(labelText:'تأكيد الرمز')),
+      ]),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('رجوع')),
+      FilledButton(onPressed:()=>Navigator.pop(ctx,first==second?first:''),child:const Text('تجهيز الوردية'))]));
+    if(!mounted || code==null || current!=api)return;
+    if(!RegExp(r'^[0-9]{6,10}$').hasMatch(code)){snack('راجع الرمز والتأكيد');return;}
+    setState(()=>preparing=true);
+    try{
+      await sync.atShiftBoundary(()async{
+        await sync.sync(current);
+        if(sync.pending.value>0 || sync.failed.value>0 || sync.storageError.value)
+          throw const ApiError(409,'راجع الطلبات المعلقة والمرفوضة الأول');
+        while(_reportingLocal || refreshing){await Future<void>.delayed(const Duration(milliseconds:150));}
+        if(!mounted || current!=api || profile==null)return;
+        final ready=await RouterDrawer.prepare(current,profile!,code);
+        router=ready;
+        await ready.unlock(code);
+      });
+    }catch(e){
+      if(mounted)snack(e is ApiError?e.message:'تعذر تجهيز الوردية. راجع شبكة المحل وجرّب بنفس الحساب.');
+    }finally{if(mounted)setState(()=>preparing=false);}
+  }
+
+  void finishRouter(){
+    final bound=router!;
+    setState((){
+      router=null;
+      api=bound.api;stale=true;boardRevision++;
+      _lastPull=null;
+    });
+    snack('السيرفر استلم الشغل. راجع الوردية والجرد قبل الإقفال.');
+    unawaited(refresh());
+    unawaited(reportLocalStatus());
+  }
+
   bool wide = false;
   int columns = 2;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    if(router!=null)return RouterScreen(drawer:router!,done:finishRouter);
+    if(preparing)return const Scaffold(body:Center(child:Text('جاري تجهيز الوردية على شبكة المحل…')));
     final connected = api != null;
     final width = MediaQuery.sizeOf(context).width;
     wide = width >= 900;
@@ -707,6 +860,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                   tooltip: 'تبديل المظهر',
                   icon: const Icon(Icons.contrast),
                 ),
+                if (connected) _networkBadge(compact: true),
                 if (connected)
                   IconButton(
                     onPressed: loading || refreshing ? null : logout,
@@ -735,7 +889,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
             if (connected && api != null)
               SyncStatusBanner(
                 controller: sync,
-                onRetry: () => sync.sync(api!),
+                onRetry: refresh,
               ),
             Expanded(
               child: deskConsole
@@ -777,9 +931,45 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         : entry == 'staff'
         ? 'انضم للمحل'
         : 'دخول';
-    // Scroll only when the content is actually taller than the screen (small phones, or when the
-    // keyboard is open). On a normal screen the card is centered and the page does NOT scroll — no
-    // stray scrollbar / overscroll on the login page.
+    if(serverPanel && !kIsWeb){
+      return Center(child:SingleChildScrollView(padding:const EdgeInsets.all(16),child:Card(
+        child:Padding(padding:const EdgeInsets.all(18),child:Column(mainAxisSize:MainAxisSize.min,children:[
+          const Text('إعداد الاتصال',style:TextStyle(fontWeight:FontWeight.bold,fontSize:18)),
+          const SizedBox(height:10),serverStatus(colors),
+          const SizedBox(height:12),FilledButton(onPressed:()=>setState((){serverPanel=false;error=null;}),child:const Text('رجوع للدخول')),
+        ])))));
+    }
+    if(entry=='login'){
+      return LayoutBuilder(builder:(context,box){
+        final w=math.min(404.0,box.maxWidth-20);
+        final small=box.maxHeight<435;
+        return Center(child:FittedBox(fit:BoxFit.scaleDown,child:SizedBox(width:w,child:Card(
+          margin:EdgeInsets.zero,child:Padding(padding:EdgeInsets.all(small?12:20),child:Column(
+            crossAxisAlignment:CrossAxisAlignment.stretch,mainAxisSize:MainAxisSize.min,children:[
+              Row(children:[
+                const Expanded(child:Text('تسجيل الدخول',style:TextStyle(fontWeight:FontWeight.bold,fontSize:19))),
+                if(!kIsWeb)TextButton(onPressed:loading?null:()=>setState((){serverPanel=true;password.clear();}),
+                  child:const Text('إعداد الاتصال')),
+              ]),
+              if(!small)Padding(padding:const EdgeInsets.only(bottom:12),child:Text(
+                _selected==null?'اختار السيرفر من إعداد الاتصال':'${_selected!.networkLabel} · ${_selected!.origin.host}',
+                maxLines:1,overflow:TextOverflow.ellipsis,style:TextStyle(color:colors.onSurfaceVariant,fontSize:12))),
+              const SizedBox(height:10),
+              TextField(controller:username,textInputAction:TextInputAction.next,autocorrect:false,
+                decoration:const InputDecoration(labelText:'اسم المستخدم')),
+              const SizedBox(height:12),
+              TextField(controller:password,obscureText:true,onSubmitted:(_)=>login(),
+                decoration:const InputDecoration(labelText:'كلمة السر')),
+              if(error!=null)Padding(padding:const EdgeInsets.only(top:8),child:Text(error!,style:TextStyle(color:colors.error,fontSize:13))),
+              const SizedBox(height:14),
+              FilledButton(onPressed:loading||searching?null:login,child:Text(action)),
+              Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[
+                Expanded(child:TextButton(onPressed:loading?null:()=>selectEntry('owner'),child:const FittedBox(fit:BoxFit.scaleDown,child:Text('صاحب محل جديد')))),
+                Expanded(child:TextButton(onPressed:loading?null:()=>selectEntry('staff'),child:const FittedBox(fit:BoxFit.scaleDown,child:Text('انضم كاستاف')))),
+              ]),
+          ]))))));
+      });
+    }
     return LayoutBuilder(
       builder: (context, constraints) => SingleChildScrollView(
         padding: const EdgeInsets.all(24),
@@ -791,44 +981,6 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-              Container(
-                width: 78,
-                height: 78,
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [
-                      colors.primary,
-                      Color.lerp(colors.primary, Colors.black, .28)!,
-                    ],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  borderRadius: BorderRadius.circular(22),
-                  boxShadow: [
-                    BoxShadow(
-                      color: colors.primary.withValues(alpha: .40),
-                      blurRadius: 26,
-                      offset: const Offset(0, 10),
-                    ),
-                  ],
-                ),
-                child: const Icon(Icons.sports_esports, color: Colors.white, size: 42),
-              ),
-              const SizedBox(height: 16),
-              Text(
-                'سيبر تايم',
-                style: TextStyle(
-                  fontSize: 25,
-                  fontWeight: FontWeight.w800,
-                  color: colors.onSurface,
-                ),
-              ),
-              const SizedBox(height: 3),
-              Text(
-                'إدارة صالة الألعاب',
-                style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
-              ),
-              const SizedBox(height: 22),
               Card(
                 elevation: 12,
                 shadowColor: Colors.black.withValues(alpha: .22),
@@ -853,7 +1005,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                         style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
                       ),
                       const SizedBox(height: 20),
-                      serverStatus(colors),
+                      if(!kIsWeb)TextButton(onPressed:()=>setState((){password.clear();serverPanel=true;}),child:const Text('إعداد الاتصال')),
                       const SizedBox(height: 16),
                       if (entry == 'owner') ...[
                         TextField(
@@ -935,7 +1087,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                       SizedBox(
                         height: 48,
                         child: FilledButton(
-                          onPressed: loading ? null : login,
+                          onPressed: loading || searching ? null : login,
                           child: Text(
                             action,
                             style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
@@ -943,25 +1095,6 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                         ),
                       ),
                       const SizedBox(height: 12),
-                      if (entry == 'login')
-                        Row(
-                          children: [
-                            Expanded(
-                              child: OutlinedButton(
-                                onPressed: loading ? null : () => selectEntry('owner'),
-                                child: const Text('صاحب محل جديد'),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: OutlinedButton(
-                                onPressed: loading ? null : () => selectEntry('staff'),
-                                child: const Text('انضم كاستاف'),
-                              ),
-                            ),
-                          ],
-                        )
-                      else
                         TextButton(
                           onPressed: loading ? null : () => selectEntry('login'),
                           child: const Text('رجوع لتسجيل الدخول'),
@@ -979,73 +1112,181 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     );
   }
 
-  /// One quiet line instead of an address box. The field only appears under "إعداد متقدم".
-  Widget serverStatus(ColorScheme colors) {
-    final found = server.text.trim().isNotEmpty;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            if (searching)
-              const SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            else
-              Icon(
-                found ? Icons.check_circle : Icons.wifi_find,
-                size: 18,
-                color: found ? Colors.green : colors.error,
-              ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                searching
-                    ? 'بندوّر على سيرفر المحل…'
-                    : found
-                    ? 'متصل بسيرفر المحل'
-                    : 'مالقيناش سيرفر المحل على الواي فاي',
-                style: const TextStyle(fontSize: 13),
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ],
-        ),
-        // Actions sit on their own wrapping line so the status row can never
-        // overflow on narrow phones (icon + text only above).
-        if ((!searching && !found) || !kIsWeb)
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: Wrap(
-              spacing: 4,
-              children: [
-                if (!searching && !found)
-                  TextButton(
-                      onPressed: locate, child: const Text('دوّر تاني')),
-                if (!kIsWeb)
-                  TextButton(
-                    onPressed: () => setState(() => advanced = !advanced),
-                    child: Text(advanced ? 'إخفاء' : 'إعداد متقدم'),
-                  ),
-              ],
-            ),
-          ),
-        if (advanced) ...[
-          const SizedBox(height: 6),
-          TextField(
-            controller: server,
-            textDirection: TextDirection.ltr,
-            keyboardType: TextInputType.url,
-            decoration: const InputDecoration(
-              labelText: 'عنوان السيرفر',
-              helperText: 'للدعم الفني أو سيرفر أونلاين (https)',
-            ),
-          ),
-        ],
+  ShopApi? get _selected {
+    try {
+      return widget.apiFactory(ShopApi.parseOrigin(server.text, allowLocalHttp: allowLocalHttp));
+    } catch (_) { return null; }
+  }
+
+  Future<void> _probeServer() async {
+    final selected = _selected;
+    final id = ++_probeId;
+    if (selected == null) {
+      setState(() { _checking = false; _reachable = false; });
+      return;
+    }
+    setState(() { _checking = true; _reachable = null; });
+    final ok = await selected.health();
+    if (!mounted || id != _probeId || api != null) return;
+    setState(() { _checking = false; _reachable = ok; });
+  }
+
+  Future<void> _discoverLan() async {
+    if (kIsWeb || loading || searching || api != null) return;
+    final id = ++_probeId;
+    setState(() { searching = true; _checking = false; error = null; });
+    String? candidate;
+    try {
+      candidate = await ServerLocator.listenForBeacon(const Duration(seconds: 4));
+    } catch (_) {}
+    if (!mounted || id != _probeId || api != null) return;
+    setState(() => searching = false);
+    if (candidate == null) {
+      setState(() {
+        advanced = true;
+        error = 'ما وصلش إعلان السيرفر. اكتب عنوان كمبيوتر المحل يدويًا.';
+      });
+      return;
+    }
+    final address = candidate;
+    final confirmed = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+      title: const Text('تأكيد كمبيوتر المحل'),
+      content: Text('طابق العنوان مع كمبيوتر الكاشير قبل تسجيل الدخول.\n$address'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx,false), child: const Text('إلغاء')),
+        FilledButton(onPressed: () => Navigator.pop(ctx,true), child: const Text('استخدم العنوان')),
       ],
+    ));
+    if (confirmed != true || !mounted || id != _probeId || api != null) return;
+    setState(() {
+      password.clear();
+      server.text = address;
+      advanced = true;
+    });
+    await _probeServer();
+  }
+
+  Future<void> _chooseServer(bool local) async {
+    final id = ++_probeId;
+    final previous = await locator.previous(local);
+    if (!mounted || id != _probeId || loading || api != null) return;
+    final fallback = Uri.tryParse(defaultServer);
+    final configured = fallback != null && fallback.hasAuthority &&
+        ShopApi.localAddress(fallback) == local ? defaultServer : '';
+    final target = _selected?.local == local ? server.text :
+        previous ?? (configured.isNotEmpty ? configured :
+        local && !kIsWeb && Platform.isWindows ? 'http://127.0.0.1:5080' : '');
+    setState(() {
+      if (server.text != target) password.clear();
+      server.text = target;
+      advanced = local || target.isEmpty;
+      _checking = false;
+      _reachable = null;
+      error = null;
+    });
+    if (target.isNotEmpty) await _probeServer();
+  }
+
+  Widget serverStatus(ColorScheme colors) {
+    final selected = _selected;
+    final label = selected?.networkLabel ?? 'اختار السيرفر';
+    final status = _checking || searching ? 'جاري الفحص' : _reachable == true
+        ? 'نجح الفحص' : _reachable == false ? 'تعذّر الاتصال' : 'لم يتم الفحص';
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (!kIsWeb) Wrap(spacing: 6, children: [
+        ChoiceChip(label: const Text('شبكة المحل'), selected: selected?.local == true,
+          onSelected: loading || searching ? null : (_) => _chooseServer(true)),
+        ChoiceChip(label: const Text('سحابي'), selected: selected?.local == false,
+          onSelected: loading || searching ? null : (_) => _chooseServer(false)),
+      ]),
+      Row(children: [
+        Icon(_reachable == true ? Icons.check_circle : Icons.dns_outlined,
+          color: _reachable == true ? Colors.green : _reachable == false ? colors.error : colors.primary, size: 18),
+        const SizedBox(width: 6),
+        Expanded(child: Text('$label · $status', style: const TextStyle(fontSize: 13))),
+        IconButton(tooltip: 'فحص السيرفر', onPressed: loading || _checking || searching ? null : _probeServer,
+          icon: const Icon(Icons.refresh)),
+      ]),
+      if (!advanced && selected != null) Text(selected.origin.origin,
+          textDirection: TextDirection.ltr, style: const TextStyle(fontSize: 13)),
+      if (!kIsWeb) Wrap(children: [
+        TextButton(onPressed: loading || searching ? null : _discoverLan,
+          child: const Text('بحث في الشبكة')),
+        TextButton(onPressed: loading || searching ? null : () => setState(() => advanced = !advanced),
+          child: Text(advanced ? 'إخفاء' : 'إعداد متقدم')),
+      ]),
+      if (!kIsWeb && advanced) TextField(
+        controller: server, enabled: !loading && !searching,
+        textDirection: TextDirection.ltr, keyboardType: TextInputType.url,
+        onChanged: (_) => setState(() {
+          ++_probeId; _checking = false; _reachable = null;
+          password.clear();
+        }),
+        onSubmitted: (_) => _probeServer(),
+        decoration: const InputDecoration(labelText: 'عنوان السيرفر',
+          hintText: 'http://192.168.1.40:5080',
+          helperText: 'اكتب عنوان كمبيوتر المحل الحالي على الشبكة الموثوقة', helperMaxLines: 2),
+      ),
+    ]);
+  }
+
+  Widget _networkBadge({required bool compact}) {
+    final client = api!;
+    final activeSync = sync;
+    return ValueListenableBuilder<bool>(
+      valueListenable: activeSync.online,
+      builder: (context, online, _) {
+        final ready = _fresh && online;
+        final label = client.networkLabel;
+        final status = ready ? 'متصل' : refreshing && savedAt == null ? 'فحص' : 'غير متصل';
+        final color = ready ? const Color(0xff67dda5) : const Color(0xffffb459);
+        return TextButton.icon(
+          key: const ValueKey('server-status'),
+          onPressed: () => _networkDetails(client,activeSync),
+          icon: Icon(client.local ? Icons.lan_outlined : Icons.cloud_outlined,
+              color: compact ? null : color, size: 17),
+          label: Text('$label · $status', style: TextStyle(
+              color: compact ? null : color, fontSize: compact ? 11 : 13)),
+        );
+      },
     );
+  }
+
+  Future<void> _networkDetails(ShopApi client, SyncController controller) async {
+    await controller.refreshCounts();
+    if (!mounted || client != api || controller != sync) return;
+    final at = validatedAt ?? savedAt;
+    bool startLocal=false;
+    final retry = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(
+      scrollable: true,
+      title: const Text('الاتصال والمزامنة'),
+      content: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+        Text('السيرفر ${client.networkLabel}'),
+        SelectableText(client.origin.origin, textDirection: TextDirection.ltr),
+        const SizedBox(height: 10),
+        if (_fresh && _latency != null) Text('آخر رد للأجهزة والحساب خلال $_latency مللي ثانية')
+        else const Text('بيانات الأجهزة غير مؤكدة حاليًا'),
+        Text(at == null ? 'لم تصل بيانات' : 'آخر تحديث للأجهزة ${at.toLocal().toString().substring(0,19)}'),
+        const Divider(),
+        if (controller.storageError.value) const Text('تعذر فحص الطلبات المحفوظة')
+        else Text('طلبات هذا الجهاز المعلقة ${controller.pending.value} · المرفوضة ${controller.failed.value}'),
+        const SizedBox(height: 8),
+        if(!kIsWeb && (Platform.isAndroid || Platform.isWindows) && hasPermission('sessions') && hasPermission('invoices'))
+          OutlinedButton(onPressed:(){startLocal=true;Navigator.pop(ctx,false);},child:const Text('شغل على الراوتر')),
+        Text(client.local
+          ? 'شغّل الفون والكمبيوتر على نفس سيرفر المحل. الاتصال المحلي لا يحتاج إنترنت. الطلبات هنا لا تنتقل للسحابة.'
+          : 'الطلبات تخص السيرفر الظاهر هنا. الاتصال براوتر المحل لا يحوّل الحساب تلقائيًا لسيرفر محلي.'),
+      ]),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx,false), child: const Text('رجوع')),
+        FilledButton(onPressed: () => Navigator.pop(ctx,true), child: const Text('تحديث ومزامنة')),
+      ],
+    ));
+    if(startLocal && mounted && client==api){await enterRouter();return;}
+    if (retry == true && mounted && client == api) {
+      _lastPull = _lastExtras = null;
+      await refresh();
+    }
   }
 
   // ===================== Desktop cashier console =====================
@@ -1063,7 +1304,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final critical = running && !openTime && secs <= 60;
     final low = running && !openTime && secs <= 300;
     final ended = session?['state'] == 'ended' || (running && secs == 0);
-    final label = ended ? 'بانتظار التحصيل' : offline
+    final label = ended ? 'بانتظار التحصيل' : row['relay']==true && row['heartbeatsEnabled']==false?'خمول':offline
         ? 'غير متصل'
         : switch (session?['state']) {
             'running' =>
@@ -1184,16 +1425,16 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         consoleHeader(colors),
         Expanded(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 16, 18, 8),
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 alarmBanner(colors),
                 localLedgerNotice(),
                 consoleStats(colors, stats, offline, active, free),
-                const SizedBox(height: 16),
+                const SizedBox(height: 6),
                 consoleToolbar(colors),
-                const SizedBox(height: 14),
+                const SizedBox(height: 6),
                 Expanded(child: consoleGrid(colors, filtered, old, online)),
               ],
             ),
@@ -1207,110 +1448,15 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final dark = colors.brightness == Brightness.dark;
     final navy = dark ? _navyDark : _navyLight;
     final shop = (profile?['shop'] as Map?)?['name'] as String? ?? 'سيبر تايم';
-    final user = profile?['user'] as Map?;
-    final who = user?['fullName'] as String? ?? '';
-    final role = user?['role'] == 'owner' ? 'مدير المحل' : 'كاشير';
-    final found = api != null;
-    Widget action(String label, IconData icon, VoidCallback onTap) => Padding(
-      padding: const EdgeInsetsDirectional.only(start: 8),
-      child: TextButton.icon(
-        onPressed: onTap,
-        icon: Icon(icon, size: 17, color: Colors.white),
-        label: Text(label, style: const TextStyle(color: Colors.white)),
-        style: TextButton.styleFrom(
-          backgroundColor: Colors.white.withValues(alpha: .10),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(9),
-          ),
-        ),
-      ),
-    );
-    return Container(
-      color: navy,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      child: Row(
-        children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [Color(0xff3b82f6), Color(0xff2454c6)],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
-              borderRadius: BorderRadius.circular(11),
-            ),
-            child: const Icon(
-              Icons.sports_esports,
-              color: Colors.white,
-              size: 24,
-            ),
-          ),
-          const SizedBox(width: 11),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                shop,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 17,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              Text(
-                'إدارة الصالة · $role',
-                style: const TextStyle(color: Color(0xffb8c9df), fontSize: 11),
-              ),
-            ],
-          ),
-          const Spacer(),
-          Icon(
-            Icons.circle,
-            size: 9,
-            color: found ? const Color(0xff4ade80) : const Color(0xfff87171),
-          ),
-          const SizedBox(width: 6),
-          Text(
-            found ? 'متصل بالسيرفر' : 'مش متصل',
-            style: TextStyle(
-              color: found ? const Color(0xff86efac) : const Color(0xfffca5a5),
-              fontSize: 13,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          if (who.isNotEmpty) ...[
-            const SizedBox(width: 14),
-            Text(
-              '$who · $role',
-              style: const TextStyle(color: Color(0xffbed0e8), fontSize: 13),
-            ),
-          ],
-          const Spacer(),
-          action('المخزن', Icons.inventory_2_outlined, openStock),
-          if (hasPermission('revenue'))
-            action('الإيراد', Icons.insights_outlined, openRevenue),
-          action('الفواتير', Icons.receipt_long_outlined, openInvoices),
-          action('المزيد', Icons.grid_view_outlined, showSettings),
-          const SizedBox(width: 8),
-          IconButton(
-            onPressed: () => widget.toggleTheme(
-              Theme.of(context).brightness == Brightness.dark,
-            ),
-            tooltip: 'تبديل المظهر',
-            icon: const Icon(Icons.contrast, color: Colors.white),
-          ),
-          IconButton(
-            onPressed: loading || refreshing ? null : logout,
-            tooltip: 'خروج',
-            icon: const Icon(Icons.logout, color: Colors.white),
-          ),
-        ],
-      ),
-    );
+    return Container(color:navy,padding:const EdgeInsets.symmetric(horizontal:16,vertical:3),
+      child:Row(children:[
+        Expanded(child:Text(shop,maxLines:1,overflow:TextOverflow.ellipsis,
+            style:const TextStyle(color:Colors.white,fontSize:16,fontWeight:FontWeight.bold))),
+        _networkBadge(compact:false),
+        const SizedBox(width:14),
+        TextButton(onPressed:openInvoices,child:const Text('الفواتير',style:TextStyle(color:Colors.white))),
+        TextButton(onPressed:showSettings,child:const Text('المزيد',style:TextStyle(color:Colors.white))),
+      ]));
   }
 
   Widget consoleStats(
@@ -1325,7 +1471,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
       final (ink, surface) = tints(colors, tone);
       return Expanded(
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
           decoration: BoxDecoration(
             color: Theme.of(context).cardTheme.color,
             borderRadius: BorderRadius.circular(16),
@@ -1342,16 +1488,6 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
           ),
           child: Row(
             children: [
-              Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  color: surface,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(icon, color: ink, size: 23),
-              ),
-              const SizedBox(width: 14),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1361,7 +1497,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 24,
+                        fontSize: 18,
                         fontWeight: FontWeight.bold,
                         color: ink,
                       ),
@@ -1443,7 +1579,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final pads = row['controllers'];
     final ps = type == 'ps4' || type == 'ps5';
     final mode = s?['playLabel'] ?? 'عادي';
-    final note = old ? 'آخر تحديث' : row['controlPending'] == true ? 'في انتظار تأكيد اللعب'
+    final note = old ? 'تقديري • آخر بيانات محفوظة' : row['controlPending'] == true ? 'في انتظار تأكيد اللعب'
       : cafe ? 'الطلبات فقط' : s == null ? deviceTypeLabel(type)
       : ps ? "${mode == 'عادي' ? 'سنجل' : mode}${pads is num && pads > 0 ? ' • $pads دراع' : ' • ${egpLabel(s['rate'])}/ساعة'}"
       : deviceTypeLabel(type);
@@ -1465,7 +1601,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         side: BorderSide(color: s == null ? muted.withValues(alpha:.23) : accent.withValues(alpha:.60))),
       clipBehavior: Clip.antiAlias,
       child: InkWell(key: ValueKey("device-card-${row['id']}"), onTap: tap,
-        child: Padding(padding: const EdgeInsets.all(11), child: Column(
+        child: Padding(padding: EdgeInsets.all(wide ? 8 : 11), child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Text(row['name']?.toString() ?? deviceTypeLabel(type),maxLines: 1,overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 16,color: ink,fontWeight: FontWeight.bold)),
@@ -1476,10 +1612,10 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                 maxLines: 1,overflow: TextOverflow.ellipsis,style: TextStyle(color: accent,fontSize: 11,fontWeight: FontWeight.bold))),
             ]),
             if (pictureLayout) Container(
-              margin: const EdgeInsets.symmetric(vertical: 6),
+              margin: EdgeInsets.symmetric(vertical: wide?2:6),
               decoration: BoxDecoration(gradient: RadialGradient(radius:.68,colors:[
                 (s == null ? gold : accent).withValues(alpha: dark ? .15 : .20), Colors.transparent])),
-              child: DeviceArtwork(type: type, height: wide ? 118 : 96),
+              child: DeviceArtwork(type: type, height: wide ? 64 : 96),
             ) else const SizedBox(height: 12),
             if (s != null) Row(children: [
               metric('الحساب',egpLabel(bill.total),amber),
@@ -1489,17 +1625,18 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
               cafe ? 'من غير رسوم وقت' : '${egpLabel(row['hourlyRate'])} / ساعة',
               style: TextStyle(fontSize: 14,color: ink,fontWeight: FontWeight.bold)))),
             const Spacer(),
-            Padding(padding: const EdgeInsets.symmetric(vertical: 8),
+            Padding(padding: EdgeInsets.symmetric(vertical: wide?4:8),
               child: Text(note,textAlign: TextAlign.center,maxLines: 2,overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 12,color: row['controlPending'] == true ? amber : muted))),
             FilledButton(onPressed: tap,
-              style: FilledButton.styleFrom(backgroundColor: status.ended ? const Color(0xffff8589) : gold,
-                foregroundColor: const Color(0xff17150f), minimumSize: const Size(0,44),
+              style: FilledButton.styleFrom(backgroundColor: status.ended ? const Color(0xffff8589) : wide && s==null?amber.withValues(alpha:.10):gold,
+                visualDensity:wide?VisualDensity.compact:VisualDensity.standard,
+                tapTargetSize:wide?MaterialTapTargetSize.shrinkWrap:MaterialTapTargetSize.padded,
+                foregroundColor: wide && s==null?amber:const Color(0xff17150f), minimumSize: Size(0,wide?38:44),
                 padding: const EdgeInsets.symmetric(horizontal: 6),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11))),
               child: FittedBox(fit: BoxFit.scaleDown,child: Row(mainAxisSize: MainAxisSize.min,children:[
-                Icon(s == null ? Icons.add_circle_outline : Icons.visibility_outlined,size: 16),
-                const SizedBox(width: 5),
+
                 Text(button,style: const TextStyle(fontWeight: FontWeight.bold,fontSize: 13)),
               ]))),
           ],
@@ -1530,10 +1667,10 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   );
 
   int boardDrift(bool old, [Map? session]) {
-    if(old) return 0;
+    if (old && session?['id'] == null) return 0;
     final sample = session?['_sampleAtMs'];
-    final at = sample is int ? DateTime.fromMillisecondsSinceEpoch(sample) : validatedAt;
-    return at == null ? 0 : DateTime.now().difference(at).inSeconds.clamp(0, 300).toInt();
+    final at = sample is int ? DateTime.fromMillisecondsSinceEpoch(sample) : validatedAt ?? savedAt;
+    return at == null ? 0 : DateTime.now().difference(at).inSeconds.clamp(0, 43200).toInt();
   }
 
   Widget consoleToolbar(ColorScheme colors) {
@@ -1562,22 +1699,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
           ),
         ]))),
         stationPicker(shown: devices),
-        layoutPicker(),
-        OutlinedButton.icon(
-          onPressed: refreshing ? null : refresh,
-          icon: const Icon(Icons.refresh, size: 18),
-          label: const Text('تحديث'),
-        ),
-        // Device linking is a LAN operation (scan + FTP) — only on the native apps (phone/desktop),
-        // never on the web dashboard, which can't reach the shop LAN. Keep the board clean on the web.
-        if (!kIsWeb) ...[
-          const SizedBox(width: 8),
-          FilledButton.tonalIcon(
-            onPressed: openSearch,
-            icon: const Icon(Icons.wifi_find_outlined, size: 18),
-            label: const Text('ربط الأجهزة'),
-          ),
-        ],
+        TextButton(onPressed:refreshing?null:refresh,child:const Text('تحديث')),
       ],
     );
   }
@@ -2139,6 +2261,28 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     if (added == true) unawaited(refresh());
   }
 
+  void openShifts(ShopApi client) {
+    final shopId = (profile?['shop'] as Map?)?['id'];
+    final userId = (profile?['user'] as Map?)?['id'];
+    final bound = sync;
+    final scope = '${client.origin}:$shopId:$userId';
+    if (shopId is! int || userId is! int || _syncScope != scope || api != client) {
+      snack('استنى تحديث بيانات الحساب وجرب تاني.');
+      unawaited(refresh());
+      return;
+    }
+    final handover = ShiftHandover(
+      api: client, sync: bound, cache: syncCache, shopId: shopId, userId: userId,
+      isCurrent: () => mounted && api == client && sync == bound && _syncScope == scope,
+      onCommitted: () {
+        boardRevision++;
+        _lastExtras = null;
+        unawaited(refresh());
+      },
+    );
+    pushScreen(ShiftsScreen(api: client, owner: isOwner, handover: handover));
+  }
+
   void pushScreen(Widget screen) =>
       Navigator.of(context)
           .push(MaterialPageRoute<void>(builder: (_) => screen));
@@ -2343,6 +2487,16 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         body: ListView(
           padding: const EdgeInsets.all(12),
           children: [
+            if(wide) ...[
+              Wrap(spacing:8,runSpacing:6,children:[
+                TextButton(onPressed:openStock,child:const Text('المخزن')),
+                if(hasPermission('revenue'))TextButton(onPressed:openRevenue,child:const Text('الإيراد')),
+                if(!kIsWeb)TextButton(onPressed:openSearch,child:const Text('ربط الأجهزة')),
+                layoutPicker(),
+                TextButton(onPressed:()=>widget.toggleTheme(Theme.of(context).brightness==Brightness.dark),child:const Text('تبديل المظهر')),
+                TextButton(onPressed:(){Navigator.of(context).pop();logout();},child:const Text('خروج')),
+              ]),
+            ],
             Card(
               margin: EdgeInsets.zero,
               child: Column(
@@ -2391,7 +2545,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                   title: const Text('الورديات والخزنة'),
                   trailing: const Icon(Icons.chevron_left),
                   onTap: () =>
-                      pushScreen(ShiftsScreen(api: client, owner: isOwner)),
+                      openShifts(client),
                 ),
               ),
               Card(
@@ -2775,6 +2929,9 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
       // Time and billing operations require an authoritative server response.
       final res =
           await sync.mutate(client, path, body: body, method: method, label: path, queueWhenOffline: false);
+      if (client != api || !mounted) return null;
+      boardRevision++;
+      _lastExtras = null;
       unawaited(refresh());
       return res is Map<String, dynamic> ? res : <String, dynamic>{'ok': true};
     } on ApiError catch (e) {
@@ -2849,13 +3006,19 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
           sessionId: id,
           deviceName: name,
           isOwner: isOwner,
-          sync: sync,
+          sync: _syncScope == 'unbound' ? null : sync,
+          initialSession: Map<String,dynamic>.from(row['session'] as Map),
+          sampledAt: validatedAt ?? savedAt,
+          cachedMenu: hasPermission('items') ? syncCache.menuList : const [],
+          initiallyOffline: !_fresh,
         ),
       );
     } finally {
       _deviceDialogOpen = false;
       // Back, outside-tap and swipe dismissal must also refresh the shared board.
       if (mounted && api == client) {
+        boardRevision++;
+        _lastExtras = null;
         unawaited(reportLocalStatus());
         unawaited(refresh());
       }

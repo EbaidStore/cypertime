@@ -13,11 +13,13 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'core/api.dart';
+import 'core/router_drawer.dart' show RouterDrawer, ShopWire;
 import 'core/live_session.dart';
 import 'core/local_session.dart';
 import 'core/lan_link.dart';
 import 'core/sync_cache.dart';
 import 'core/sync_controller.dart';
+import 'core/shift_handover.dart';
 import 'core/offline_queue.dart';
 import 'core/sync_banner.dart';
 import 'features/customers/customers.dart';
@@ -29,6 +31,7 @@ import 'features/operations/operations.dart';
 
 part 'core/server_locator.dart';
 part 'app/shop_shell.dart';
+part 'app/router_screen.dart';
 part 'ui/common.dart';
 part 'features/stock/stock_screens.dart';
 part 'features/records/records_screen.dart';
@@ -51,8 +54,8 @@ const storageKey = 'cybercafe-client-v1';
 
 // This build's version. Bump kAppBuild on every release so the update check can
 // compare it against the latest build published on the server.
-const kAppVersion = '1.8.3';
-const kAppBuild = 23;
+const kAppVersion = '1.8.5';
+const kAppBuild = 26;
 
 void main() => runApp(const CyberCafeApp());
 

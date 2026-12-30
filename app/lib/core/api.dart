@@ -17,6 +17,28 @@ class ShopApi {
   final Uri origin;
   final String? token;
 
+  static bool localAddress(Uri uri) {
+    final h = uri.host.toLowerCase();
+    final ip = _ipv4(h);
+    return h == 'localhost' || h.endsWith('.localhost') || h == '::1' ||
+        h.endsWith('.local') || (ip != null &&
+        (ip[0] == 127 || ip[0] == 10 ||
+         (ip[0] == 192 && ip[1] == 168) ||
+         (ip[0] == 172 && ip[1] >= 16 && ip[1] <= 31)));
+  }
+
+  bool get local => localAddress(origin);
+  String get networkLabel => local ? 'محلي' :
+      origin.host == 'cybertime.runasp.net' ? 'سحابي' : 'خارجي';
+  Duration get readTimeout => Duration(seconds: local ? 3 : 8);
+
+  Future<bool> health() async {
+    try {
+      final r = await request('/api/health', timeout: readTimeout);
+      return r is Map && r['ok'] == true && r['service'] == 'cybercafe' && r['dbOk'] == true;
+    } catch (_) { return false; }
+  }
+
   static Uri parseOrigin(String value, {bool allowLocalHttp = false}) {
     final uri = Uri.parse(value.trim());
     final b = _ipv4(uri.host);
@@ -92,15 +114,13 @@ class ShopApi {
         return data;
       })().timeout(timeout);
     } on TimeoutException {
-      throw const ApiError(
-        0,
-        'مش قادر أوصل لسيرفر المحل. اتأكد إن السيرفر شغّال على الكمبيوتر، وإن الفون على نفس شبكة الواي فاي، وإن الفايروول مش مانع. تقدر كمان تكتب عنوان السيرفر يدوي من «إعداد متقدم».',
-      );
+      throw ApiError(0, local
+          ? 'سيرفر المحل اتأخر في الرد. راجع تشغيله وشبكة المحل.'
+          : 'السيرفر الخارجي اتأخر في الرد. راجع الإنترنت وحالة السيرفر.');
     } on http.ClientException {
-      throw const ApiError(
-        0,
-        'مش قادر أوصل للسيرفر. اتأكد من الشبكة وإن السيرفر شغال.',
-      );
+      throw ApiError(0, local
+          ? 'تعذر الاتصال بسيرفر الشبكة المحلية. راجع عنوانه وشبكة المحل.'
+          : 'تعذر الاتصال بالسيرفر الخارجي.');
     } finally {
       client.close();
     }

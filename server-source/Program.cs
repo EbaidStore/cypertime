@@ -257,6 +257,7 @@ AuthApi.Map(app);
 DevicesApi.Map(app);
 DeviceLinkApi.Map(app);
 LanRelayApi.Map(app);
+RouterShiftApi.Map(app);
 SessionsApi.Map(app);
 AdvancedSessionsApi.Map(app);
 ShopApi.Map(app);

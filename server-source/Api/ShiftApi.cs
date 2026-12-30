@@ -94,6 +94,7 @@ public static class ShiftApi
             var shift = await db.Shifts.SingleOrDefaultAsync(s => s.Id == id && s.ClosedAt == null);
             if (shift == null) return Invalid("الوردية مش مفتوحة", 409);
             if (!CanManage(ctx, shift)) return Denied();
+            if(await RouterShiftApi.Busy(db)) return RouterShiftApi.Blocked();
             var checklist = await Checklist(db);
             if (req.Counts == null || req.Counts.Count != checklist.Count || req.Counts.Select(x => x.Id).Distinct().Count() != checklist.Count || req.Counts.Any(x => x.Actual is < 0 or > 1000000))
                 return Invalid("عدّ واكتب العدد الفعلي لكل بند قبل الإقفال (صفر لو مفيش)");

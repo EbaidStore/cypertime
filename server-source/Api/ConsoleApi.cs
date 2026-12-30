@@ -12,7 +12,7 @@ public static class ConsoleApi
         {
             ok = CyberCafe.Api.BootStatus.DbOk,
             service = "cybercafe",
-            version = "1.8.3",
+            version = "1.8.5",
             staffJoinRevision = AuthApi.StaffJoinRevision,
             time = Clock.Now,
             dbOk = CyberCafe.Api.BootStatus.DbOk,

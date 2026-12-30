@@ -9,6 +9,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:cybertime_app/core/shift_handover.dart';
+import 'package:cybertime_app/core/sync_cache.dart';
+import 'package:cybertime_app/core/sync_controller.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
 import 'fake_api.dart';
 
 class ShiftFixture extends ShopApi {
@@ -39,6 +44,22 @@ class ShiftFixture extends ShopApi {
     String? method,
     Duration timeout = const Duration(seconds: 10),
   }) async {
+    if (path == '/api/auth/me')
+      return {
+        'shop': {'id': 1},
+        'user': {'id': 1, 'role': 'owner'},
+      };
+    if (path.startsWith('/api/sync/pull?'))
+      return {
+        'ok': true,
+        'until': 10,
+        'cursor': 10,
+        'devices': [],
+        'menu': [],
+        'settings': [],
+        'customers': [],
+        'nextAfterId': null,
+      };
     if (path == '/api/menu')
       return [
         {'id': 1, 'name': 'بيبسي'},
@@ -108,6 +129,19 @@ void main() {
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
         await loadTestFonts(tester);
+        FlutterSecureStorage.setMockInitialValues({});
+        final client = ShiftFixture();
+        final sync = SyncController();
+        addTearDown(sync.dispose);
+        final handover = ShiftHandover(
+          api: client,
+          sync: sync,
+          cache: SyncCache(const FlutterSecureStorage()),
+          shopId: 1,
+          userId: 1,
+          isCurrent: () => true,
+          onCommitted: () {},
+        );
         final key = GlobalKey();
         await tester.pumpWidget(
           RepaintBoundary(
@@ -120,7 +154,11 @@ void main() {
               theme: cyberCafeTheme(dark ? Brightness.dark : Brightness.light),
               home: Directionality(
                 textDirection: TextDirection.rtl,
-                child: ShiftsScreen(api: ShiftFixture(), owner: true),
+                child: ShiftsScreen(
+                  api: client,
+                  owner: true,
+                  handover: handover,
+                ),
               ),
             ),
           ),
@@ -171,7 +209,7 @@ void main() {
         await tap(find.text('احفظ'));
         await tap(find.text('إقفال وتسليم'));
         await snap('07-close');
-        await tap(find.text('أكد الإقفال'));
+        await tap(find.text('مزامنة وإقفال'));
         expect(
           find.text('عدّ واكتب النقدية وعدد كل بند، حتى لو صفر.'),
           findsOneWidget,
@@ -179,9 +217,10 @@ void main() {
         await tester.enterText(find.byType(TextField).at(0), '105');
         await tester.enterText(find.byType(TextField).at(1), '5');
         await tester.enterText(find.byType(TextField).at(2), '11');
-        await tap(find.text('أكد الإقفال'));
+        await tap(find.text('مزامنة وإقفال'));
         expect(find.text('فرق الخزنة'), findsOneWidget);
         await snap('08-closed');
+        await tester.pumpWidget(const SizedBox.shrink());
       });
     }
   }

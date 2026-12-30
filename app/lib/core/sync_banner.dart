@@ -44,7 +44,7 @@ class SyncStatusBanner extends StatelessWidget {
                   child: Text(parts.join(' · '),
                       style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
                 ),
-                if (onRetry != null && (pending > 0 || storageError))
+                if (onRetry != null && (!online || pending > 0 || storageError))
                   TextButton(onPressed: () => onRetry!(), child: const Text('مزامنة الآن')),
               ],
             ),

@@ -937,6 +937,43 @@ class _DevicesScreenState extends State<DevicesScreen> {
     if (saved == true && mounted) await load();
   }
 
+  bool _switching=false;
+  Future<void> standby(Map device,bool idle)async{
+    if(_switching)return;
+    final ok=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:Text(idle?'قطع الاتصال · خمول':'إعادة الاتصال'),
+      content:Text(idle?'اللعب هيفضل مفتوح من غير حساب، ولوحة الحساب هتختفي لحد إعادة الاتصال. الربط هيفضل محفوظ.':'هنرجّع التحكم ونقفل اللعب لحد فتح جلسة.'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('رجوع')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('تأكيد'))]));
+    if(!mounted || ok!=true || _switching)return;
+    _switching=true;
+    var msg='تعذر تأكيد حالة الجهاز. راجع الراوتر والجهاز وأعد المحاولة.';
+    try{
+      final wire=ShopWire();
+      await wire.refresh(force:true);
+      if(wire.routes.isEmpty)throw const ApiError(0,'اتصل بشبكة المحل');
+      final path="/api/router/${device['id']}";
+      if(idle && device['heartbeatsEnabled']!=false){
+        final rows=await widget.api.request('/api/relay/devices') as List;
+        await wire.require(rows.where((r)=>r['id']==device['id']).toList());
+      }
+      final link=await widget.api.request('$path/standby',body:{}) as Map;
+      final before=await wire.call(link);
+      await wire.call(link,until:idle?-1:0);
+      if(!idle)await widget.api.request('$path/wake',body:{});
+      await Future<void>.delayed(const Duration(milliseconds:1400));
+      final read=await wire.call(link);
+      final ack=read.isNotEmpty && before!=read &&
+          (idle ? read.contains(' locked=0 ') && read.contains(' panel_on=0 ') : read.contains(' locked=1 '));
+      msg=ack?(idle?'خمول مؤكّد · اللعب مفتوح ولوحة الحساب مخفية':'التحكم رجع للجهاز'):
+        'الأمر اتبعت، تأكيد البلجن لسه ما وصلش. راجع شاشة اللعب.';
+    }catch(e){if(e is ApiError)msg=e.message;}
+    finally{
+      _switching=false;
+      if(mounted){ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(msg)));await load();}
+    }
+  }
+
   Future<void> act(String path, String okText, {String? method}) async {
     try {
       await widget.api.request(path,
@@ -1077,6 +1114,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
                             PopupMenuButton<String>(
                           tooltip: 'خيارات',
                           onSelected: (value) {
+                            if(value=='idle' || value=='wake')standby(device,value=='idle');
                             if (value == 'edit') edit(device);
                             if (value == 'unpair') {
                               act(
@@ -1092,7 +1130,11 @@ class _DevicesScreenState extends State<DevicesScreen> {
                               );
                             }
                           },
-                          itemBuilder: (_) => const [
+                          itemBuilder: (_) => [
+                            if(!kIsWeb && device['relay']==true && device['paired']==true)...[
+                              PopupMenuItem(value:'idle',child:Text(device['heartbeatsEnabled']==false?'إعادة إرسال الخمول':'قطع الاتصال · خمول')),
+                              if(device['heartbeatsEnabled']==false)const PopupMenuItem(value:'wake',child:Text('إعادة الاتصال')),
+                            ],
                             PopupMenuItem(value: 'edit', child: Text('تعديل')),
                             PopupMenuItem(
                               value: 'unpair',

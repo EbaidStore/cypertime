@@ -1,8 +1,10 @@
 import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../core/api.dart';
 import '../../core/offline_queue.dart';
+import '../../core/shift_handover.dart';
 
 typedef RowData = Map<String, dynamic>;
 List<RowData> _rows(Object? v) => ((v as List?) ?? []).cast<RowData>();
@@ -16,10 +18,10 @@ String _when(Object? v) {
 }
 
 String _duration(Object? opened, Object? closed) {
-  final start=DateTime.tryParse('$opened');
-  if(start==null) return '—';
-  final end=DateTime.tryParse('$closed') ?? DateTime.now();
-  final minutes=end.difference(start).inMinutes.clamp(0, 999999).toInt();
+  final start = DateTime.tryParse('$opened');
+  if (start == null) return '—';
+  final end = DateTime.tryParse('$closed') ?? DateTime.now();
+  final minutes = end.difference(start).inMinutes.clamp(0, 999999).toInt();
   return '${minutes ~/ 60} س ${minutes % 60} د';
 }
 
@@ -39,7 +41,13 @@ num? _number(String s) {
 }
 
 class ShiftsScreen extends StatefulWidget {
-  const ShiftsScreen({super.key, required this.api, required this.owner});
+  const ShiftsScreen({
+    super.key,
+    required this.api,
+    required this.owner,
+    this.handover,
+  });
+  final ShiftHandover? handover;
   final ShopApi api;
   final bool owner;
   @override
@@ -52,10 +60,17 @@ class _ShiftsScreenState extends State<ShiftsScreen> {
   @override
   void initState() {
     super.initState();
-    _clock=Timer.periodic(const Duration(minutes: 1), (_) { if(mounted) setState((){}); });
+    _clock = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted) setState(() {});
+    });
   }
+
   @override
-  void dispose() { _clock?.cancel(); super.dispose(); }
+  void dispose() {
+    _clock?.cancel();
+    super.dispose();
+  }
+
   Future<List<RowData>> load() async =>
       _rows(await widget.api.request('/api/shifts'));
   void reload() => setState(() {
@@ -71,10 +86,25 @@ class _ShiftsScreenState extends State<ShiftsScreen> {
         final n = _number(entries[0]);
         if (n == null || !n.isFinite || n < 0)
           throw const ApiError(400, 'اكتب مبلغ بداية صحيح، حتى لو صفر.');
-        await widget.api.request('/api/shifts/open', body: {'openingCash': n});
+        final gate = widget.handover;
+        if (gate == null)
+          throw const ApiError(409, 'ارجع للأجهزة وافتح الورديات تاني.');
+        await gate.open(n);
       },
     );
-    if (ok && mounted) reload();
+    if (mounted) reload();
+    if (ok && mounted) {
+      final active = widget.handover?.activeSessions ?? 0;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            active > 0
+                ? 'اتفتحت الوردية. فيه $active جلسات مستمرة من قبل التسليم.'
+                : 'اتفتحت الوردية بعد المزامنة.',
+          ),
+        ),
+      );
+    }
   }
 
   @override
@@ -113,6 +143,19 @@ class _ShiftsScreenState extends State<ShiftsScreen> {
         return ListView(
           padding: const EdgeInsets.all(12),
           children: [
+            ListTile(
+              leading: Icon(
+                widget.api.local ? Icons.lan_outlined : Icons.cloud_outlined,
+              ),
+              title: Text(
+                widget.api.local ? 'سيرفر محلي فقط' : 'سيرفر الورديات المشترك',
+              ),
+              subtitle: Text(
+                widget.api.local
+                    ? '${widget.api.origin.origin}\nالتسليم محلي. التشغيل من غير كمبيوتر يحتاج حسابات على نفس السيرفر السحابي.'
+                    : '${widget.api.origin.origin}\nكل جهاز يستلم آخر بيانات المحل قبل فتح ورديته.',
+              ),
+            ),
             if (!data.any((s) => s['closedAt'] == null)) ...[
               FilledButton.icon(
                 onPressed: openForm,
@@ -132,15 +175,18 @@ class _ShiftsScreenState extends State<ShiftsScreen> {
                   ),
                   title: Text('وردية ${row['cashier']}'),
                   subtitle: Text(
-                    '${row['closedAt'] == null ? 'مفتوحة' : 'مقفولة'} · ${_when(row['openedAt'])} · ${_duration(row['openedAt'],row['closedAt'])}',
+                    '${row['closedAt'] == null ? 'مفتوحة' : 'مقفولة'} · ${_when(row['openedAt'])} · ${_duration(row['openedAt'], row['closedAt'])}',
                   ),
                   trailing: const Icon(Icons.chevron_left),
                   onTap: () async {
                     await Navigator.push(
                       context,
                       MaterialPageRoute<void>(
-                        builder: (_) =>
-                            _Details(api: widget.api, id: row['id'] as int),
+                        builder: (_) => _Details(
+                          api: widget.api,
+                          id: row['id'] as int,
+                          handover: widget.handover,
+                        ),
                       ),
                     );
                     if (mounted) reload();
@@ -155,7 +201,8 @@ class _ShiftsScreenState extends State<ShiftsScreen> {
 }
 
 class _Details extends StatefulWidget {
-  const _Details({required this.api, required this.id});
+  const _Details({required this.api, required this.id, required this.handover});
+  final ShiftHandover? handover;
   final ShopApi api;
   final int id;
   @override
@@ -169,8 +216,129 @@ class _DetailsState extends State<_Details> {
   void reload() => setState(() {
     data = load();
   });
+  bool syncing = false;
+  String? syncError;
+  Future<void> _synchronize(ShiftHandover gate) async {
+    if (syncing) return;
+    setState(() {
+      syncing = true;
+      syncError = null;
+    });
+    try {
+      await gate.synchronize(widget.id);
+      if (mounted) reload();
+    } catch (e) {
+      if (mounted) setState(() => syncError = _error(e));
+    } finally {
+      if (mounted) setState(() => syncing = false);
+    }
+  }
+
+  Future<void> _review(ShiftHandover gate) async {
+    if (syncing || !gate.isCurrent()) return;
+    try {
+      final rejected = await gate.sync.queue.deadLetters();
+      if (!mounted || rejected.isEmpty || !gate.isCurrent()) return;
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          scrollable: true,
+          title: const Text('طلبات لم تُضف للفواتير'),
+          content: Text(
+            [
+              for (final op in rejected)
+                '${op.label ?? op.path} • جلسة ${op.path.split('/').elementAtOrNull(3) ?? '—'} • صنف ${op.body?['menuItemId'] ?? '—'} × ${op.body?['qty'] ?? 1}',
+              'راجع كل فاتورة وأضف الناقص يدويًا قبل التأكيد. التأكيد يزيل التنبيه فقط ولا يضيف أي مبلغ.',
+            ].join('\n'),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('رجوع'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('راجعت وسوّيت الطلبات'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirm != true || !gate.isCurrent()) return;
+      await gate.sync.queue.acknowledgeFailures(
+        rejected.map((op) => op.requestId).toSet(),
+      );
+      await gate.sync.refreshCounts();
+      if (mounted) setState(() => syncError = null);
+    } catch (_) {
+      if (mounted)
+        setState(() => syncError = 'تعذر تأكيد المراجعة. حاول تاني.');
+    }
+  }
+
+  Widget _status(ShiftHandover gate) {
+    final c = gate.sync;
+    return AnimatedBuilder(
+      animation: Listenable.merge([
+        c.pending,
+        c.failed,
+        c.online,
+        c.storageError,
+      ]),
+      builder: (context, _) {
+        final last = gate.lastShift == widget.id ? gate.lastSync : null;
+        return Card(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  widget.api.local
+                      ? 'مزامنة محلية فقط'
+                      : 'مزامنة الوردية مع السيرفر',
+                ),
+                Text(
+                  last == null
+                      ? 'المزامنة النهائية مطلوبة عند التسليم'
+                      : 'آخر مزامنة يدوية أو استلام ${_when(last.toIso8601String())}',
+                ),
+                Text(
+                  'على الجهاز ده ${c.pending.value} معلّق · ${c.failed.value} مرفوض',
+                ),
+                if (!c.online.value) const Text('الاتصال بالسيرفر مقطوع'),
+                if (c.storageError.value) const Text('تعذرت قراءة الطلبات'),
+                if (syncError != null)
+                  Text(
+                    syncError!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                if (syncing) const LinearProgressIndicator(),
+                Wrap(
+                  children: [
+                    TextButton.icon(
+                      onPressed: syncing ? null : () => _synchronize(gate),
+                      icon: const Icon(Icons.sync),
+                      label: const Text('مزامنة الآن'),
+                    ),
+                    if (c.failed.value > 0)
+                      TextButton(
+                        onPressed: syncing ? null : () => _review(gate),
+                        child: const Text('راجع المرفوض'),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Future<void> expense() async {
-    final requestId=OfflineQueue().newRequestId();
+    final requestId = OfflineQueue().newRequestId();
     final ok = await _form(
       context,
       'سجّل مصروف',
@@ -182,7 +350,11 @@ class _DetailsState extends State<_Details> {
           throw const ApiError(400, 'اكتب المبلغ والسبب.');
         await widget.api.request(
           '$path/expenses',
-          body: {'amount': n, 'description': entries[1], 'requestId': requestId},
+          body: {
+            'amount': n,
+            'description': entries[1],
+            'requestId': requestId,
+          },
         );
       },
     );
@@ -215,25 +387,25 @@ class _DetailsState extends State<_Details> {
             'عدّ واكتب النقدية وعدد كل بند، حتى لو صفر.',
           );
         }
-        await widget.api.request(
-          '$path/close',
-          body: {
-            'actualCash': cash,
-            'note': entries.last,
-            'expectedCashPiastres': current['expectedCashPiastres'],
-            'counts': [
-              for (var i = 0; i < counts.length; i++)
-                {
-                  'id': counts[i]['id'],
-                  'expected': counts[i]['expected'],
-                  'actual': values[i],
-                },
-            ],
-          },
-        );
+        final gate = widget.handover;
+        if (gate == null)
+          throw const ApiError(409, 'ارجع للأجهزة وافتح الورديات تاني.');
+        await gate.close(widget.id, {
+          'actualCash': cash,
+          'note': entries.last,
+          'expectedCashPiastres': current['expectedCashPiastres'],
+          'counts': [
+            for (var i = 0; i < counts.length; i++)
+              {
+                'id': counts[i]['id'],
+                'expected': counts[i]['expected'],
+                'actual': values[i],
+              },
+          ],
+        });
       },
-      action: 'أكد الإقفال',
-      intro: 'عدّ الدرعات والمشروبات وكل بند مهم. أي فرق هيتحفظ مع اسم مسؤول الوردية.',
+      action: 'مزامنة وإقفال',
+      intro: 'راجع النقدية والجرد. هنزامن آخر الطلبات قبل التسليم. لو الجرد اتغيّر ارجع وحدّث الأعداد.',
     );
     if (mounted) reload();
     if (ok && mounted)
@@ -272,7 +444,7 @@ class _DetailsState extends State<_Details> {
               style: Theme.of(context).textTheme.titleLarge,
             ),
             Text('اتفتحت ${_when(s['openedAt'])}'),
-            Text('مدة الوردية: ${_duration(s['openedAt'],s['closedAt'])}'),
+            Text('مدة الوردية: ${_duration(s['openedAt'], s['closedAt'])}'),
             if (closed)
               Text('قفلها ${s['closedBy']} · ${_when(s['closedAt'])}'),
             Card(
@@ -290,16 +462,17 @@ class _DetailsState extends State<_Details> {
                 ],
               ),
             ),
+            if (!closed && widget.handover != null) _status(widget.handover!),
             if (!closed)
               Wrap(
                 spacing: 8,
                 children: [
                   OutlinedButton(
-                    onPressed: expense,
+                    onPressed: syncing ? null : expense,
                     child: const Text('سجّل مصروف'),
                   ),
                   FilledButton(
-                    onPressed: () => close(s, counts),
+                    onPressed: syncing ? null : () => close(s, counts),
                     child: const Text('إقفال وتسليم'),
                   ),
                 ],
@@ -573,6 +746,7 @@ Future<bool> _form(
 }) async =>
     await showDialog<bool>(
       context: context,
+      barrierDismissible: false,
       builder: (_) => _ShiftForm(
         title: title,
         labels: labels,
@@ -618,6 +792,7 @@ class _ShiftFormState extends State<_ShiftForm> {
   }
 
   Future<void> submit() async {
+    if (busy) return;
     setState(() {
       busy = true;
       error = null;
@@ -635,48 +810,54 @@ class _ShiftFormState extends State<_ShiftForm> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    scrollable: true,
-    title: Text(widget.title),
-    content: Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (widget.intro != null) Text(widget.intro!),
-        for (var i = 0; i < inputs.length; i++)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  widget.labels[i],
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                const SizedBox(height: 4),
-                TextField(
-                  controller: inputs[i],
-                  keyboardType: widget.numeric.contains(i)
-                      ? const TextInputType.numberWithOptions(decimal: true)
-                      : TextInputType.text,
-                  enabled: !busy,
-                  decoration: const InputDecoration(isDense: true),
-                ),
-              ],
+  Widget build(BuildContext context) => PopScope(
+    canPop: !busy,
+    child: AlertDialog(
+      scrollable: true,
+      title: Text(widget.title),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (widget.intro != null) Text(widget.intro!),
+          for (var i = 0; i < inputs.length; i++)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    widget.labels[i],
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 4),
+                  TextField(
+                    controller: inputs[i],
+                    keyboardType: widget.numeric.contains(i)
+                        ? const TextInputType.numberWithOptions(decimal: true)
+                        : TextInputType.text,
+                    enabled: !busy,
+                    decoration: const InputDecoration(isDense: true),
+                  ),
+                ],
+              ),
             ),
-          ),
-        if (error != null)
-          Text(
-            error!,
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
-          ),
+          if (error != null)
+            Text(
+              error!,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: busy ? null : () => Navigator.pop(context),
+          child: const Text('رجوع'),
+        ),
+        FilledButton(
+          onPressed: busy ? null : submit,
+          child: Text(widget.action),
+        ),
       ],
     ),
-    actions: [
-      TextButton(
-        onPressed: busy ? null : () => Navigator.pop(context),
-        child: const Text('رجوع'),
-      ),
-      FilledButton(onPressed: busy ? null : submit, child: Text(widget.action)),
-    ],
   );
 }

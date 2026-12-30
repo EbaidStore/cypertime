@@ -5,7 +5,7 @@
 #   - Web (نسخة المتصفح)
 #   - Backend (.NET 10 publish) + سكربت خدمة Windows
 # التطبيق واحد Flutter بأدوار (كاشير/منصّة/موبايل)، فنسخة ويندوز واحدة تغطّي الكاشير والمنصّة.
-name: Build CyberTime 1.8.1 Stability
+name: Build CyberTime 1.8.5 Router Shift
 on:
   workflow_dispatch:
   push:
@@ -30,7 +30,7 @@ jobs:
       - run: flutter pub get
         working-directory: app
       - name: Session, sync and offline regression tests
-        run: flutter test --reporter expanded test/local_session_test.dart test/live_session_test.dart test/session_flow_test.dart test/sync_controller_test.dart test/offline_queue_test.dart test/sync_cache_test.dart test/checkout_safety_test.dart
+        run: flutter test --reporter expanded test/local_session_test.dart test/live_session_test.dart test/session_flow_test.dart test/sync_controller_test.dart test/offline_queue_test.dart test/sync_cache_test.dart test/checkout_safety_test.dart test/lan_reconnect_test.dart test/shift_handover_test.dart test/shift_capture_test.dart test/offline_integration_test.dart test/start_pricing_test.dart test/router_shift_test.dart test/station_gallery_test.dart
         working-directory: app
 
   android:

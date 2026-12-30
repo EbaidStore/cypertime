@@ -23,20 +23,35 @@ class ServerLocator {
       final saved = await storage.read(key: serverStorageKey);
       if (saved != null && saved.isNotEmpty) return saved;
     } catch (_) {}
+    // Use the configured shared origin on new installations, equally on phones and desktops.
     if (defaultServer.isNotEmpty) return defaultServer;
     // UDP beacons are not authenticated. Never silently send login credentials to one.
+    return null;
+  }
+
+  Future<String?> previous(bool local) async {
+    try {
+      final value = await storage.read(key: local ? 'ct-lan-origin' : 'ct-remote-origin');
+      if (value == null) return null;
+      final saved = ShopApi.parseOrigin(value, allowLocalHttp: allowLocalHttp);
+      if (ShopApi.localAddress(saved) == local) return saved.origin;
+    } catch (_) {}
     return null;
   }
 
   Future<void> remember(String origin) async {
     try {
       await storage.write(key: serverStorageKey, value: origin);
+      final local = ShopApi.localAddress(Uri.parse(origin));
+      await storage.write(key: local ? 'ct-lan-origin' : 'ct-remote-origin', value: origin);
     } catch (_) {}
   }
 
   Future<void> forget() async {
     try {
       await storage.delete(key: serverStorageKey);
+      await storage.delete(key: 'ct-lan-origin');
+      await storage.delete(key: 'ct-remote-origin');
     } catch (_) {}
   }
 

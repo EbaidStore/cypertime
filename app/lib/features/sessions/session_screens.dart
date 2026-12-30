@@ -86,6 +86,9 @@ class _StartSessionSheetState extends State<StartSessionSheet> {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final (errorInk, errorBg) = tints(colors, 3);
+    final console = const {'ps4', 'ps5'}.contains(widget.device['type']);
+    final unconfirmed = console && widget.device['isVirtual'] != true &&
+        widget.device['online'] == false;
     // rate tiers this device actually has configured (single always; double/multi if priced)
     final tiers = <(String, double)>[
       if (singleRate != null) ('عادي', singleRate!),
@@ -127,6 +130,11 @@ class _StartSessionSheetState extends State<StartSessionSheet> {
                 const SizedBox(height:12),
                 const Text('هتتحاسب على الطلبات بس، من غير رسوم وقت.', textAlign: TextAlign.center),
               ] else ...[
+              if (unconfirmed) ...[
+                Text('اتصال البلايستيشن مش مؤكّد. راجع الربط على شبكة المحل قبل البدء.',
+                    style: TextStyle(color: errorInk, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 12),
+              ],
               // Timed vs open-ended time
               SegmentedButton<bool>(
                 showSelectedIcon: false,
@@ -188,16 +196,25 @@ class _StartSessionSheetState extends State<StartSessionSheet> {
                       style: TextStyle(color: colors.onSurfaceVariant, fontWeight: FontWeight.w700, fontSize: 13)),
                 ),
                 const SizedBox(height: 8),
-                if (tiers.isNotEmpty)
+                if (tiers.isNotEmpty || console)
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
                     children: [
                       for (final t in tiers)
-                        _chip(colors, '${t.$1} · ${egpNumber(t.$2)}', playLabel == t.$1, () => pickRate(t.$1, t.$2)),
+                        _chip(colors, "${console && t.$1 == 'عادي' ? 'سنجل' : t.$1} · ${egpNumber(t.$2)}", playLabel == t.$1, () => pickRate(t.$1, t.$2)),
+                      if (console && multiRate == null)
+                        const ActionChip(label: Text('مالتي · غير مسعّر'), onPressed: null),
                     ],
                   ),
-                if (tiers.length > 1) const SizedBox(height: 10),
+                if (console && multiRate == null) ...[
+                  const SizedBox(height: 8),
+                  Text(widget.canSetRate
+                      ? 'لتفعيل المالتي، حدّد سعره من إدارة الأجهزة ← تعديل الجهاز.'
+                      : 'اطلب من المدير يحدّد سعر المالتي للجهاز.',
+                      style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant)),
+                ],
+                if (widget.canSetRate) const SizedBox(height: 16),
                 if (widget.canSetRate) TextField(
                   controller: rate,
                   onChanged: (_) => setState(() {}),
@@ -273,6 +290,7 @@ class SessionSheet extends StatefulWidget {
     required this.deviceName,
     required this.isOwner,
     this.sync,
+    this.initialSession, this.sampledAt, this.initiallyOffline = false, this.cachedMenu = const [],
     super.key,
   });
   final ShopApi api;
@@ -281,6 +299,10 @@ class SessionSheet extends StatefulWidget {
   final bool isOwner;
   // Only additions to the drinks bill may be queued. Timing, transfer and checkout require a live server.
   final SyncController? sync;
+  final Map<String,dynamic>? initialSession;
+  final DateTime? sampledAt;
+  final bool initiallyOffline;
+  final List<Map<String,dynamic>> cachedMenu;
   @override
   State<SessionSheet> createState() => _SessionSheetState();
 }
@@ -293,7 +315,9 @@ class _SessionSheetState extends State<SessionSheet> {
   int revision = 0;
   int ticks = 0;
   bool reading = false;
-  bool readingOnline = true;
+  bool readingOnline = false;
+  bool transientIssue = false;
+  String? readError;
   String? currentDeviceName;
   DateTime baseAt = DateTime.now();
   Timer? ticker;
@@ -301,13 +325,18 @@ class _SessionSheetState extends State<SessionSheet> {
   @override
   void initState() {
     super.initState();
+    if (widget.initialSession?['id'] == widget.sessionId) {
+      session = widget.initialSession;
+      baseAt = widget.sampledAt ?? DateTime.now();
+      transientIssue = widget.initiallyOffline;
+    }
     if (!kIsWeb && Platform.environment.containsKey('FLUTTER_TEST')) {
       // No repeating timer in widget tests.
     } else {
       ticker = Timer.periodic(const Duration(seconds: 1), (_) {
         if (!mounted) return;
         setState(() {});
-        if (++ticks % 5 == 0) unawaited(load());
+        if (++ticks % (widget.api.local ? 2 : 5) == 0) unawaited(load());
       });
     }
     load();
@@ -331,20 +360,27 @@ class _SessionSheetState extends State<SessionSheet> {
     final guard = revision;
     try {
       final res = await widget.api.request(
-        '/api/sessions/${widget.sessionId}',
+        '/api/sessions/${widget.sessionId}', timeout: widget.api.readTimeout,
       ) as Map<String, dynamic>;
       if (!mounted || guard != revision || busy) return;
-      setState(() { adopt(res); readingOnline = true; });
+      setState(() { adopt(res); readingOnline = true; transientIssue = false; readError = null; });
     } on Object catch (e) {
       if (mounted && guard == revision && !busy) {
+        if (e is ApiError && OfflineQueue.retryable(e.status)) widget.sync?.markOffline();
         setState(
-          () { readingOnline = false; error = e is ApiError ? e.message : 'مقدرناش نقرأ الجلسة'; },
+          () {
+            readingOnline = false;
+            transientIssue = e is ApiError && OfflineQueue.retryable(e.status);
+            if (!transientIssue) session = null;
+
+            readError = e is ApiError ? e.message : 'مقدرناش نقرأ الجلسة';
+          },
         );
       }
     } finally { reading = false; }
   }
 
-  ({int elapsed, int remaining, double timeCharge, double total}) get live => liveSession(session, readingOnline ? DateTime.now().difference(baseAt).inSeconds : 0);
+  ({int elapsed, int remaining, double timeCharge, double total}) get live => liveSession(session, DateTime.now().difference(baseAt).inSeconds.clamp(0,43200).toInt());
   int get liveSeconds => live.remaining;
 
   Future<void> act(
@@ -359,6 +395,8 @@ class _SessionSheetState extends State<SessionSheet> {
     });
     try {
       final controller = widget.sync;
+      if(path.endsWith('/items') && (!readingOnline || controller?.online.value==false))
+        throw const ApiError(409,'الأوفلاين يحتاج وردية مجهزة على راوتر المحل');
       if (path.endsWith('/extend')) {
         body = {...?body, 'requestId': (controller?.queue ?? OfflineQueue()).newRequestId()};
       }
@@ -374,7 +412,12 @@ class _SessionSheetState extends State<SessionSheet> {
       if (res is Map && res['queued'] == true) {
         // Offline: the op is persisted and will replay. Mark the sheet changed so the
         // board refreshes on close, and tell the cashier it's saved locally.
-        setState(() => changed = true);
+        setState(() {
+          changed = true;
+          readingOnline = false;
+          transientIssue = true;
+          revision++;
+        });
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('اتسجّلت محليًا، هتتزامن لما الاتصال بالسيرفر يرجع'),
@@ -384,6 +427,8 @@ class _SessionSheetState extends State<SessionSheet> {
         setState(() {
           adopt(res);
           readingOnline = true;
+          transientIssue = false;
+          readError = null;
           changed = true;
         });
       }
@@ -530,7 +575,8 @@ class _SessionSheetState extends State<SessionSheet> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
       ),
-      builder: (_) => MenuPickerSheet(api: widget.api),
+      builder: (_) => MenuPickerSheet(api: widget.api, cached: widget.cachedMenu,
+          offline: !readingOnline && transientIssue),
     );
     if (item == null || !mounted) return;
     await act(
@@ -718,7 +764,9 @@ class _SessionSheetState extends State<SessionSheet> {
     final paused = state == 'paused';
     final canEdit = data != null && (running || paused);
     final canOrder = data != null && (running || paused || state == 'ended');
-    final disabled = busy || data == null;
+    final disabled = busy || data == null || !readingOnline;
+    // Known offline sales belong to the dedicated, network-verified drawer.
+    const canQueue = false;
     final (errorInk, errorBg) = tints(colors, 3);
     final items = (data?['items'] as List? ?? []).whereType<Map>().toList();
     final tone = paused
@@ -808,7 +856,19 @@ class _SessionSheetState extends State<SessionSheet> {
                         ],
                       ),
                       const SizedBox(height: 10),
-                      if (data == null && error == null)
+                      if (!readingOnline && (readError != null || data != null))
+                        Row(children: [
+                          Expanded(child: Text(data == null ? readError! :
+                            transientIssue ? 'توقيت وحساب تقديري لحد رجوع السيرفر. التحصيل متوقف.' : 'جاري تأكيد الجلسة…')),
+                          IconButton(onPressed: reading || busy ? null : load, icon: const Icon(Icons.refresh)),
+                        ]),
+                      if (widget.sync case final controller?)
+                        ValueListenableBuilder<int>(
+                          valueListenable: controller.pending,
+                          builder: (context, count, _) => count == 0 ? const SizedBox.shrink() :
+                            Text('على الجهاز $count طلب قيد المزامنة. راجع الفاتورة بعد تأكيدها.'),
+                        ),
+                      if (data == null && error == null && readError == null)
                         const LinearProgressIndicator(),
                       if (data != null) ...[
                         Text(
@@ -841,7 +901,7 @@ class _SessionSheetState extends State<SessionSheet> {
                               if (canEdit && !cafe)
                                 action('تغيير السنجل / المالتي', Icons.group, disabled ? null : changePlayMode, primary: true),
                               if (canOrder)
-                                action(cafe ? 'أضف طلب' : 'أضف مشروب', Icons.local_cafe_outlined, disabled ? null : addDrink, primary: true),
+                                action(cafe ? 'أضف طلب' : 'أضف مشروب', Icons.local_cafe_outlined, (disabled && !canQueue) || busy ? null : addDrink, primary: true),
                               if (canEdit)
                                 action(cafe ? 'نقل لترابيزة' : 'نقل لجهاز تاني', Icons.swap_horiz, disabled ? null : transfer),
                               if (canEdit && !openTime)
@@ -898,7 +958,7 @@ class _SessionSheetState extends State<SessionSheet> {
                             if (m != 15) const SizedBox(width: 8),
                             Expanded(
                               child: OutlinedButton(
-                                onPressed: busy
+                                onPressed: disabled
                                     ? null
                                     : () => act(
                                         '/api/sessions/${widget.sessionId}/extend',
@@ -1051,7 +1111,9 @@ class _SessionSheetState extends State<SessionSheet> {
 }
 
 class MenuPickerSheet extends StatefulWidget {
-  const MenuPickerSheet({required this.api, super.key});
+  const MenuPickerSheet({required this.api, this.cached = const [], this.offline = false, super.key});
+  final List<Map<String,dynamic>> cached;
+  final bool offline;
   final ShopApi api;
   @override
   State<MenuPickerSheet> createState() => _MenuPickerSheetState();
@@ -1069,16 +1131,23 @@ class _MenuPickerSheetState extends State<MenuPickerSheet> {
 
   Future<void> load() async {
     try {
-      final res = (await widget.api.request('/api/menu') as List)
-          .cast<Map<String, dynamic>>();
-      if (mounted) setState(() => items = res);
+      if (!widget.offline || widget.cached.isEmpty) {
+        final res = (await widget.api.request('/api/menu',timeout: widget.api.readTimeout) as List)
+            .cast<Map<String, dynamic>>();
+        if (mounted) setState(() => items = res);
+        return;
+      }
     } on Object catch (e) {
-      if (mounted) {
-        setState(
-          () => error = e is ApiError ? e.message : 'مقدرناش نحمّل المشروبات',
-        );
+      if (!mounted) return;
+      if (e is! ApiError || !OfflineQueue.retryable(e.status) || widget.cached.isEmpty) {
+        setState(() => error = e is ApiError ? e.message : 'مقدرناش نحمّل المشروبات');
+        return;
       }
     }
+    if (mounted) setState(() {
+      items = widget.cached;
+      error = 'منيو محفوظ. السعر والمخزون يتأكدوا عند المزامنة.';
+    });
   }
 
   @override

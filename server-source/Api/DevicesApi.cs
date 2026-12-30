@@ -97,6 +97,7 @@ public static class DevicesApi
                 return CustomerApi.Error("راجع الأسعار والمدة الافتراضية");
             await using var tx = await db.Database.BeginTransactionAsync();
             await ShiftApi.LockAsync(db);
+            if(await RouterShiftApi.Busy(db)) return RouterShiftApi.Blocked();
             if(!ValidTiers(req.HourlyRate??25m,req.DoubleRate,req.MultiRate)) return CustomerApi.Error("سعر المالتي والزوجي لازم يكون زي السنجل أو أعلى");
             var name = req.Name.Trim();
             if (!await ReserveName(db, name))
@@ -132,6 +133,7 @@ public static class DevicesApi
             if (!ctx.Can(Services.Perms.Devices)) return Forbid();
             await using var tx = await db.Database.BeginTransactionAsync();
             await ShiftApi.LockAsync(db);
+            if(await RouterShiftApi.Busy(db)) return RouterShiftApi.Blocked();
             var d = await db.Devices.FindAsync(id);
             if (d == null || !d.Active) return NotFound();
             if (req.SortOrder is < 0 or > 100000) return CustomerApi.Error("ترتيب الجهاز غير صحيح");
@@ -189,6 +191,7 @@ public static class DevicesApi
             if (!ctx.Can(Services.Perms.Devices)) return Forbid();
             await using var tx=await db.Database.BeginTransactionAsync();
             await ShiftApi.LockAsync(db);
+            if(await RouterShiftApi.Busy(db)) return RouterShiftApi.Blocked();
             var d = await db.Devices.FindAsync(id);
             if (d == null) return NotFound();
             var open = await db.Sessions.AnyAsync(s => s.DeviceId == id &&
@@ -319,6 +322,7 @@ public static class DevicesApi
             if (!ctx.Can(Services.Perms.Devices)) return Forbid();
             await using var tx=await db.Database.BeginTransactionAsync();
             await ShiftApi.LockAsync(db);
+            if(await RouterShiftApi.Busy(db)) return RouterShiftApi.Blocked();
             var d = await db.Devices.FindAsync(id);
             if (d == null) return NotFound();
             if (await db.Sessions.AnyAsync(x=>x.DeviceId==id && (x.State=="running" || x.State=="paused" || x.State=="ended"))) return CustomerApi.Error("حصّل الجلسة قبل فك الربط",409);
@@ -386,6 +390,7 @@ public static class DevicesApi
             if (ctx.CurrentShop() == null || !ctx.Can(Perms.Sessions)) return Forbid();
             await using var tx = await db.Database.BeginTransactionAsync();
             await ShiftApi.LockAsync(db);
+            if(await RouterShiftApi.Busy(db)) return RouterShiftApi.Blocked();
             var d = await db.Devices.FindAsync(id);
             if (d == null) return NotFound();
             var locked = req.Locked ?? true;

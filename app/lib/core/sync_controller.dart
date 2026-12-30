@@ -8,7 +8,8 @@ import 'offline_queue.dart';
 /// network is down, and (b) show a live banner with connectivity + how many operations
 /// are waiting to sync or have failed. The UI listens to the ValueNotifiers below.
 class SyncController {
-  SyncController({OfflineQueue? queue, this.allowReplay}) : queue = queue ?? OfflineQueue();
+  SyncController({OfflineQueue? queue, this.allowReplay})
+    : queue = queue ?? OfflineQueue();
   final bool Function(QueuedOp)? allowReplay;
 
   final OfflineQueue queue;
@@ -19,6 +20,20 @@ class SyncController {
 
   final ValueNotifier<bool> storageError = ValueNotifier<bool>(false);
   bool _disposed = false;
+  int _inFlight = 0;
+  bool _handover = false;
+
+  Future<T> atShiftBoundary<T>(Future<T> Function() operation) async {
+    if (_disposed || _handover || _inFlight != 0) {
+      throw const ApiError(409, 'استنى لما العملية الحالية تخلص وجرب تاني.');
+    }
+    _handover = true;
+    try {
+      return await operation();
+    } finally {
+      _handover = false;
+    }
+  }
 
   Future<void> refreshCounts() async {
     try {
@@ -43,17 +58,76 @@ class SyncController {
     String? label,
     bool queueWhenOffline = true,
   }) async {
+    if (_disposed || _handover)
+      throw const ApiError(409, 'جاري تسليم الوردية. استنى لحظة.');
+    _inFlight++;
+    try {
+      return await _send(api, path, body, method, label, queueWhenOffline);
+    } finally {
+      _inFlight--;
+    }
+  }
+
+  Future<dynamic> _send(
+    ShopApi api,
+    String path,
+    Map<String, dynamic>? body,
+    String? method,
+    String? label,
+    bool queueWhenOffline,
+  ) async {
     final verb = method ?? (body == null ? 'GET' : 'POST');
     final requestId = queueWhenOffline ? queue.newRequestId() : null;
-    final payload = requestId == null ? body : <String, dynamic>{...?body, 'requestId': requestId};
+    final payload = requestId == null
+        ? body
+        : <String, dynamic>{...?body, 'requestId': requestId};
+    if (requestId != null &&
+        verb == 'POST' &&
+        RegExp(r'^/api/sessions/\d+/items$').hasMatch(path)) {
+      final op = QueuedOp(
+        requestId: requestId,
+        path: path,
+        method: verb,
+        ts: DateTime.now().millisecondsSinceEpoch,
+        body: body,
+        label: label,
+      );
+      try {
+        final result = await queue.submitDrink(api, op, online.value);
+        if (result['queued'] == true) markOffline();
+        return result;
+      } on ApiError {
+        rethrow;
+      } catch (_) {
+        throw const ApiError(
+          409,
+          'تعذر التأكد من حفظ الطلب. راجع الفاتورة والطلبات المعلقة قبل تكراره.',
+        );
+      } finally {
+        await refreshCounts();
+      }
+    }
     try {
-      final result = await api.request(path, body: payload, method: verb, timeout: const Duration(seconds: 30));
+      final result = await api.request(
+        path,
+        body: payload,
+        method: verb,
+        timeout: queueWhenOffline
+            ? api.readTimeout
+            : const Duration(seconds: 30),
+      );
       if (!_disposed) online.value = true;
       return result;
     } on ApiError catch (e) {
       if (OfflineQueue.retryable(e.status)) markOffline();
       if (OfflineQueue.retryable(e.status) && queueWhenOffline) {
-        final op = await queue.enqueue(path, body: body, method: verb, label: label, requestId: requestId);
+        final op = await queue.enqueue(
+          path,
+          body: body,
+          method: verb,
+          label: label,
+          requestId: requestId,
+        );
         await refreshCounts();
         return {'queued': true, 'requestId': op.requestId};
       }
@@ -81,10 +155,13 @@ class SyncController {
     if (_disposed) return;
     online.value = true;
     await refreshCounts();
-    if (!_disposed && pending.value > 0 && !storageError.value) await sync(api);
+    if (!_disposed && !_handover && pending.value > 0 && !storageError.value)
+      await sync(api);
   }
 
-  void markOffline() { if (!_disposed) online.value = false; }
+  void markOffline() {
+    if (!_disposed) online.value = false;
+  }
 
   void dispose() {
     _disposed = true;

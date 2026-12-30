@@ -5,7 +5,7 @@ import 'api.dart';
 import 'pad_sample.dart';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/services.dart' show rootBundle, MethodChannel;
 
 /// Links a modded PS4/PS5 over the LOCAL network, exactly the way the PC server does:
 /// uploads the plugin + payload over the console's GoldHEN/etaHEN FTP, fixes plugins.ini /
@@ -98,6 +98,66 @@ class LanLink {
   }
 
   // The plugin shipped inside the app; this is the whole payload (no ELF needed on a GoldHEN console).
+  // Restrict the existing paired-console protocol to a physical shop route.
+  // Never use an internet host or a discovered device as an offline credential.
+  static Future<List<String>> shopRoutes() async {
+    if (Platform.isAndroid) {
+      return await const MethodChannel('cybertime/shop_lan')
+          .invokeListMethod<String>('routes') ?? [];
+    }
+    if (!Platform.isWindows) return [];
+    final root = Platform.environment['SystemRoot'];
+    if (root == null) return [];
+    const script = r"""
+Get-NetAdapter -Physical | Where-Object Status -eq 'Up' | ForEach-Object {
+  $c = Get-NetIPConfiguration -InterfaceIndex $_.ifIndex
+  if ($c.IPv4DefaultGateway) {
+    foreach ($ip in $c.IPv4Address) {
+      Write-Output "$($ip.IPAddress)|$($ip.PrefixLength)|$($c.IPv4DefaultGateway[0].NextHop)"
+    }
+  }
+}
+""";
+    final p=await Process.start('$root\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+      ['-NoProfile','-NonInteractive','-Command',script]);
+    unawaited(p.stderr.drain<void>());
+    try {return await p.stdout.transform(utf8.decoder).transform(const LineSplitter())
+      .toList().timeout(const Duration(seconds:10));}
+    finally {p.kill();}
+  }
+
+  static String? directSource(String route,String ip) {
+    final fields=route.split('|');
+    if(fields.length!=3 || !privateIp(ip) || !privateIp(fields[0]) || !privateIp(fields[2]) ||
+        ip==fields[0] || ip==fields[2])return null;
+    final n=int.tryParse(fields[1])??0;
+    if(n<8 || n>30)return null;
+    int subnet(String s)=>s.split('.').fold<int>(0,(a,b)=>(a<<8)+int.parse(b))>>(32-n);
+    return subnet(ip)==subnet(fields[0]) && subnet(fields[2])==subnet(ip) ? fields[0] : null;
+  }
+
+  static Future<String> pairedLocal(Map link,String source,{int? unlockUntil}) async {
+    final ip=link['ip'] as String, key=link['key'] as String;
+    if(!privateIp(ip) || !privateIp(source) || !RegExp(r'^[a-fA-F0-9]{48}$').hasMatch(key))
+      throw const FormatException('هوية الربط ناقصة');
+    const t=Duration(seconds:2);
+    final ch=_Ftp(ip,ftpPort('ps4'),source);
+    try{
+      await ch.connect(t);
+      if(utf8.decode(await ch.read(_relayKeyFile,128,timeout:t))!=key)
+        throw const FormatException('هوية جهاز المحل مختلفة');
+      if(unlockUntil!=null){
+        final lock=unlockUntil==0;
+        final idle=unlockUntil<0;
+        final seq=DateTime.now().millisecondsSinceEpoch;
+        await ch.store('/data/cybertime/ps4lock.cmd',
+          utf8.encode(idle?'$seq 0 0 0 0\n':'$seq ${lock?1:0} 0 $unlockUntil 1\n'),timeout:t);
+      }
+      try {return utf8.decode(await ch.read('/data/cybertime/state.log',1024,timeout:t)).trim();}
+      catch(_){return '';}
+    } finally {ch.close();}
+  }
+
   static const _elfPs4 = 'assets/payload/playtime_guard.elf';
   static const _elfPs5 = 'assets/payload/playtime_guard_ps5.elf';
   static const elfRemote = '/data/playtime-guard/playtime_guard.elf';
@@ -433,10 +493,11 @@ class _Ftp {
   final List<String> _pending = [];
   Completer<void>? _wake;
 
-  _Ftp(this.host, this.port);
+  final String? source;
+  _Ftp(this.host, this.port,[this.source]);
 
   Future<void> connect(Duration timeout) async {
-    _ctrl = await Socket.connect(host, port, timeout: timeout);
+    _ctrl = await Socket.connect(host, port, sourceAddress: source, timeout: timeout);
     _sub = _ctrl.listen(_onData, onError: (_) {}, onDone: () {});
     await _reply(timeout); // 220 banner
     final u = await _cmd('USER anonymous', timeout);
@@ -506,7 +567,7 @@ class _Ftp {
     final m = RegExp(r'\((\d+),(\d+),(\d+),(\d+),(\d+),(\d+)\)').firstMatch(r);
     if (m == null) throw const SocketException('PASV غير متوقع');
     final p = int.parse(m.group(5)!) * 256 + int.parse(m.group(6)!);
-    return Socket.connect(host, p, timeout: timeout);
+    return Socket.connect(host, p, sourceAddress: source, timeout: timeout);
   }
 
   Future<void> mkd(String dir) async {

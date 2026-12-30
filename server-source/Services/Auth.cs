@@ -144,7 +144,7 @@ public class AuthMiddleware
     private static bool CanSettleAfterExpiry(string path)
     {
         var parts=path.TrimEnd('/').Split('/',StringSplitOptions.RemoveEmptyEntries);
-        if(path=="/api/auth/logout" || path=="/api/shifts/open") return true;
+        if(path=="/api/router/finish" || path=="/api/auth/logout" || path=="/api/shifts/open") return true;
         if(parts.Length==4 && int.TryParse(parts[2],out _) &&
             (parts[1]=="sessions" && parts[3] is ("close" or "pause") ||
              parts[1]=="shifts" && parts[3]=="close" ||

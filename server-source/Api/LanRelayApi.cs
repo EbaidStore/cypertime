@@ -22,6 +22,7 @@ public static class LanRelayApi
             if (!ctx.IsOwner() || ctx.CurrentShop()==null) return Bad("للإدارة فقط",403);
             await using var tx = await db.Database.BeginTransactionAsync();
             await ShiftApi.LockAsync(db);
+            if(await RouterShiftApi.Busy(db)) return RouterShiftApi.Blocked();
             var d = await db.Devices.SingleOrDefaultAsync(x=>x.Id==id && x.Active);
             if (d==null || d.Type!="ps4" || d.IsVirtual || !LinkFtp.LocalIp(d.Ip,out _)) return Bad("راجع نوع الجهاز وعنوانه");
             if (await db.Sessions.AnyAsync(x=>x.DeviceId==id && (x.State=="running" || x.State=="paused" || x.State=="ended")))
@@ -49,8 +50,10 @@ public static class LanRelayApi
             if(!Guid.TryParse(req.Instance,out _)) return Bad("معرّف اتصال غير صالح",400);
             await using var tx=await db.Database.BeginTransactionAsync();
             await ShiftApi.LockAsync(db);
-            var d=await db.Devices.SingleOrDefaultAsync(x=>x.Id==id && x.Active && x.HeartbeatsEnabled && x.RelayKey!=null);
+            if(await RouterShiftApi.Busy(db)) return Results.Json(new {writer=false});
+            var d=await db.Devices.SingleOrDefaultAsync(x=>x.Id==id && x.Active && x.RelayKey!=null);
             if(d==null || !string.Equals(d.RelayKey,req.Key,StringComparison.Ordinal)) return Bad("الجهاز غير مربوط",403);
+            if(!d.HeartbeatsEnabled)return Results.Json(new {writer=false});
             var now=Clock.Now;
             if(d.RelayWriterUntil > now && d.RelayWriterId != req.Instance) return Results.Json(new {writer=false});
             if(!req.Online)

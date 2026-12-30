@@ -44,6 +44,7 @@ public static class SessionsApi
                 return Results.Json(new { error = blocked.Message, code = "license" }, statusCode: 402);
             await using var tx = await db.Database.BeginTransactionAsync();
             await ShiftApi.LockAsync(db);
+            if(await RouterShiftApi.Busy(db)) return RouterShiftApi.Blocked();
             // Same shift rule for fixed and open sessions, including first-run shops.
             if ((req.BookingId != null || await db.Shifts.AnyAsync()) &&
                 !await db.Shifts.AnyAsync(x => x.ClosedAt == null && (ctx.IsOwner() || x.CashierId == ctx.Current().Id)))

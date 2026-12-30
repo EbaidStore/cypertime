@@ -22,6 +22,7 @@ public static class BookingApi
             if(string.IsNullOrEmpty(name)||name.Length>100)return Bad("اكتب اسم واحد للانتظار أو الحجز");
             var row=new Booking{Customer=name,CreatedAt=Clock.Now,By=ctx.Current().FullName};
             await using var tx=await db.Database.BeginTransactionAsync();await ShiftApi.LockAsync(db);
+            if(await RouterShiftApi.Busy(db)) return RouterShiftApi.Blocked();
             if(req.DeviceId!=null||req.StartAt!=null||req.Minutes!=null){
                 if(req.DeviceId is not int d||req.StartAt is not DateTimeOffset dt||req.Minutes is not (>=5 and <=600))return Bad("حدد الجهاز والمعاد والمدة");
                 if(!await db.Devices.AnyAsync(x=>x.Id==d&&x.Active))return Bad("الجهاز مش موجود",404);
@@ -37,6 +38,7 @@ public static class BookingApi
         g.MapPost("/{id:int}/cancel",async (int id,HttpContext ctx,AppDb db)=>{
             if(!Allowed(ctx))return No();
             await using var tx=await db.Database.BeginTransactionAsync();await ShiftApi.LockAsync(db);
+            if(await RouterShiftApi.Busy(db)) return RouterShiftApi.Blocked();
             var row=await db.Bookings.SingleOrDefaultAsync(x=>x.Id==id&&(x.State=="reserved"||x.State=="waiting"));
             if(row==null)return Bad("الحجز مش موجود أو اتقفل",404);
             row.State="cancelled";await db.SaveChangesAsync();await tx.CommitAsync();return Results.Json(new{ok=true});
