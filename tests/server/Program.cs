@@ -108,7 +108,7 @@ Check(ControlWatch.Evaluate(pd, null, t0).Any(i => i.Type == ControlWatch.LockUn
 pd.InputLockState = "locked";
 Check(ControlWatch.Evaluate(pd, null, t0).Count == 0, "locked when idle: no alarm");
 
-// ---- PadPricing: controller count -> double/multi (upgrade only, debounced) ----
+// ---- PadPricing: controller count -> multi (upgrade only, debounced) ----
 var pp = new Device { HourlyRate = 2500, DoubleRate = 3500, MultiRate = 5000 };
 var ps = new Session { StartedAt = t0 - 600, PlannedMinutes = 60, State = "running", Rate = 2500 };
 Check(PadPricing.Observe(pp, ps, 1, t0) == null && pp.Controllers == 1, "first count recorded, no change");
@@ -120,7 +120,17 @@ ps.Rate = 5000;
 PadPricing.Observe(pp, ps, 1, t0 + 20);
 Check(PadPricing.Observe(pp, ps, 1, t0 + 40) == null, "unplugging pads never lowers the price");
 ps.Rate = 2500; PadPricing.Observe(pp, ps, 2, t0 + 50);
-Check(PadPricing.Observe(pp, ps, 2, t0 + 61)?.Label == "زوجي", "2 pads -> double");
+Check(PadPricing.Observe(pp, ps, 2, t0 + 61)==null, "2 pads stay single with a configured manual double rate");
+PadPricing.Observe(pp,ps,3,t0+62);
+Check(PadPricing.Observe(pp,ps,4,t0+71)==null,"4 pads do not bypass 10s");
+Check(PadPricing.Observe(pp,ps,4,t0+72,false)==null,"interrupted game sample blocks promotion");
+Check(PadPricing.Observe(pp,ps,4,t0+72)?.Label=="مالتي","3 to 4 keeps multi threshold");
+Check(PadPricing.TierFor(new Device {DoubleRate=3500},3)==null,"missing multi never falls back to double");
+Check(PadPricing.ReadBeat("1 1000 3 0","6 6000 4 1")== (4,true),"read stable count from local status");
+Check(PadPricing.ReadBeat("1 1000","2 2000")== (null,false),"legacy status cannot change price");
+Check(PadPricing.ReadBeat("1 1000 3 1","1 1000 3 1").Count==null,"reject replayed status");
+Check(PadPricing.ReadBeat("1 1000 3 1","20 20000 3 1").Count==null,"reject stale status");
+Check(PadPricing.ReadBeat("1 1000 3 1","2 2000 5 1").Count==null,"reject invalid controller counts");
 var noRates = new Device { HourlyRate = 2500 };
 PadPricing.Observe(noRates, ps, 4, t0); Check(PadPricing.Observe(noRates, ps, 4, t0 + 30) == null, "no double/multi rates configured -> no automatic change");
 Check(PadPricing.Observe(pp, ps, 99, t0) == null, "garbage counts ignored");

@@ -6,6 +6,7 @@
 #include "http.h"
 #include "gate.h"
 #include "input_gate.h"
+#include "controller_status.h"
 #include "freeze.h"
 #include <arpa/inet.h>
 #include <sys/socket.h>
@@ -300,6 +301,11 @@ static int status_json(char *out,size_t cap,int64_t now){
     const char *lock_source=plugin_live?(!strcmp(ct_platform(),"ps4")?"ps4-hook":"linux-test"):
         !strcmp(ct_platform(),"ps5")?"ps5-freeze":!strcmp(ct_platform(),"ps4")?"ps4-freeze":"linux-freeze";
     int pads=ct_pads_read(pads_path,now,4000);
+    int multi_ready=0;
+#ifdef CYBERTIME_PS4
+    if(plugin_live) multi_ready=ct_multi_ready("/data/cybertime/heartbeat",pads,now);
+    else pads=-1;
+#endif
     char plog[160];plugin_log_tail(plog,sizeof plog);
     char gini[520],gdir[300];gh_diag(gini,sizeof gini,gdir,sizeof gdir);
     char probe[120],input_state[320],controllers[16];
@@ -307,7 +313,7 @@ static int status_json(char *out,size_t cap,int64_t now){
     if(ack_ok)snprintf(probe,sizeof probe,"{\"acknowledged\":true,\"applied\":\"%s\",\"ticks\":%" PRIu64 "}",ack.applied_allow?"playing":"frozen",ack.ticks);
     else snprintf(probe,sizeof probe,"{\"acknowledged\":false,\"applied\":\"unknown\",\"ticks\":null}");
     snprintf(input_state,sizeof input_state,"{\"requested\":\"%s\",\"armed\":%s,\"acknowledged\":%s,\"applied\":\"%s\",\"source\":\"%s\",\"samples\":%" PRIu64 "}",gate.allow?"unlocked":"locked",armed?"true":"false",input_ok?"true":"false",!armed?"unarmed":input_ok?(input.applied_allow?"unlocked":"locked"):"unknown",input_ok?lock_source:"none",input_ok?input.ticks:0);
-    int n=snprintf(out,cap,"{\"ok\":true,\"service\":\"playtime-guard\",\"proto\":1,\"version\":\"%s\",\"platform\":\"%s\",\"deviceName\":%s,\"state\":\"%s\",\"remainingSeconds\":%" PRId64 ",\"lockInput\":%s,\"capabilities\":{\"timer\":true,\"inputGate\":true,\"inputLock\":%s,\"gameFreeze\":%s,\"persistentOverlay\":%s,\"disconnectController\":false,\"powerControl\":false,\"inGameOnly\":false,\"notification\":%s,\"hardwareVerified\":false},\"inputGate\":%s,\"gameGate\":{\"requested\":\"%s\",\"published\":%s,\"probe\":%s},\"notificationResult\":%s,\"controllers\":%s,\"enforcement\":{\"games\":%d,\"frozen\":%d,\"plugin\":{\"installed\":%s,\"enabled\":%s,\"loader\":%s,\"live\":%s},\"overlayRev\":%d,\"pluginLog\":\"%s\",\"testPlugin\":%s,\"goldhenIni\":\"%s\",\"goldhenPlugins\":\"%s\",\"fsView\":\"%s\"}}",VERSION,ct_platform(),name,ct_state(&timer),(ct_remaining(&timer,now)+999)/1000,ps4&&input_ok&&!input.applied_allow?"true":"false",ps4&&input_ok?"true":"false",ps4?"true":"false",plugin_live?"true":"false",ps4?"true":"false",input_state,gate.allow?"playing":"frozen",gate_ok?"true":"false",probe,notification_result<0?"null":notification_result?"true":"false",controllers,
+    int n=snprintf(out,cap,"{\"ok\":true,\"service\":\"playtime-guard\",\"proto\":1,\"version\":\"%s\",\"platform\":\"%s\",\"deviceName\":%s,\"state\":\"%s\",\"remainingSeconds\":%" PRId64 ",\"lockInput\":%s,\"capabilities\":{\"timer\":true,\"inputGate\":true,\"inputLock\":%s,\"gameFreeze\":%s,\"persistentOverlay\":%s,\"disconnectController\":false,\"powerControl\":false,\"inGameOnly\":false,\"notification\":%s,\"hardwareVerified\":false},\"inputGate\":%s,\"gameGate\":{\"requested\":\"%s\",\"published\":%s,\"probe\":%s},\"notificationResult\":%s,\"controllers\":%s,\"multiReady\":%s,\"enforcement\":{\"games\":%d,\"frozen\":%d,\"plugin\":{\"installed\":%s,\"enabled\":%s,\"loader\":%s,\"live\":%s},\"overlayRev\":%d,\"pluginLog\":\"%s\",\"testPlugin\":%s,\"goldhenIni\":\"%s\",\"goldhenPlugins\":\"%s\",\"fsView\":\"%s\"}}",VERSION,ct_platform(),name,ct_state(&timer),(ct_remaining(&timer,now)+999)/1000,ps4&&input_ok&&!input.applied_allow?"true":"false",ps4&&input_ok?"true":"false",ps4?"true":"false",plugin_live?"true":"false",ps4?"true":"false",input_state,gate.allow?"playing":"frozen",gate_ok?"true":"false",probe,notification_result<0?"null":notification_result?"true":"false",controllers,multi_ready?"true":"false",
         games_running,games_frozen,plugin_file?"true":"false",plugin_ini?"true":"false",plugin_loader_on?"true":"false",plugin_live?"true":"false",overlay_rev,plog,test_loaded()?"true":"false",gini,gdir,fs_view());
     return n>=0&&(size_t)n<cap;
 }

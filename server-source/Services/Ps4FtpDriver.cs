@@ -55,17 +55,17 @@ public class Ps4FtpDriver : BackgroundService
             var full = now - prev.FullAt >= 15;
             if (!full && locked == (prev.Locked == 1) && rev == prev.Rev)
             {
-                if (d.Token == null) await ReadHeartbeat(ip, d, db, now, ct);
+                if (d.Token == null) await ReadHeartbeat(ip, d, ct);
                 continue;
             }
-            if (FtpConsoleGateway.Transitioning(d.Id)) { if (d.Token == null) await ReadHeartbeat(ip, d, db, now, ct); continue; }
+            if (FtpConsoleGateway.Transitioning(d.Id)) { if (d.Token == null) await ReadHeartbeat(ip, d, ct); continue; }
             try
             {
                 await PushAsync(ip, d, panel, locked, now, ct);
                 _state[d.Id] = new Pushed(locked ? 1 : 0, rev, full ? now : prev.FullAt);
             }
             catch (Exception ex) { _log.LogDebug(ex, "ps4 ftp push {Name}", d.Name); }
-            if (d.Token == null) await ReadHeartbeat(ip, d, db, now, ct);
+            if (d.Token == null) await ReadHeartbeat(ip, d, ct);
         }
         await db.SaveChangesAsync(ct);
     }
@@ -101,7 +101,7 @@ public class Ps4FtpDriver : BackgroundService
         }
     }
 
-    private async Task ReadHeartbeat(IPAddress ip, Device d, AppDb db, long now, CancellationToken ct)
+    private async Task ReadHeartbeat(IPAddress ip, Device d, CancellationToken ct)
     {
         try
         {
@@ -117,17 +117,29 @@ public class Ps4FtpDriver : BackgroundService
                 var previous = _beats.TryGetValue(d.Id, out var old) ? old : ((string Ip, string Value)?)null;
                 _beats[d.Id] = (ip.ToString(), hb);
                 if (previous == null || previous.Value.Ip != ip.ToString() || previous.Value.Value == hb) return;
-                // Plugin is alive in-game: changed counter, not just an existing file.
-                d.LastHeartbeatAt = now;
-                d.LastSeenAt = now;
-                d.Online = true;
-                // A device that is actively heartbeating over FTP has heartbeats, period. Self-heal devices
-                // linked before this flag was set correctly, so session-start stops rejecting them.
-                d.HeartbeatsEnabled = true;
-                d.InputLockState = "plugin-ftp";
-                d.InputLockReportedAt = now;
+                var sample=PadPricing.ReadBeat(previous.Value.Value,hb);
+                // Re-read rows under the checkout lock. Do not hold it across network I/O.
+                using var scope=_scopes.CreateScope();
+                var ledger=scope.ServiceProvider.GetRequiredService<AppDb>();
+                ledger.TenantId=d.ShopId;
+                await using var tx=await ledger.Database.BeginTransactionAsync(ct);
+                await Api.ShiftApi.LockAsync(ledger);
+                var device=await ledger.Devices.SingleOrDefaultAsync(x=>x.Id==d.Id && x.Active &&
+                    !x.IsVirtual && x.Type=="ps4" && x.Ip==d.Ip && x.HeartbeatsEnabled &&
+                    x.PairedAt==d.PairedAt && x.Token==null && x.RelayKey==null,ct);
+                if(device==null) return;
+                var live=await ledger.Sessions.FirstOrDefaultAsync(x=>x.DeviceId==d.Id && x.State=="running",ct);
+                var at=Clock.Now;
+                PadPricing.Apply(ledger,device,live,sample.Count,at,sample.Ready);
+                device.LastHeartbeatAt=at;
+                device.LastSeenAt=at;
+                device.Online=true;
+                device.InputLockState="plugin-ftp";
+                device.InputLockReportedAt=at;
+                await ledger.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
             }
         }
-        catch (Exception) { /* heartbeat absent = plugin not running yet; leave status to other workers */ }
+        catch (Exception ex) when (!ct.IsCancellationRequested) { _log.LogDebug(ex,"Controller status unavailable for device {Device}",d.Id); }
     }
 }

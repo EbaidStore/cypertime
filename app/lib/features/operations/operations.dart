@@ -35,7 +35,7 @@ class OperationsScreen extends StatefulWidget {
 }
 
 class _OperationsState extends State<OperationsScreen> {
-  int days = 7;
+  int days = 1;
   late Future<_Row> data = load();
   Future<_Row> load() async =>
       await widget.api.request('/api/reports/operations?days=$days') as _Row;
@@ -156,12 +156,27 @@ class _OperationsState extends State<OperationsScreen> {
             Card(
               child: Column(
                 children: [
+                  if (x['play']!=null) ...[
+                    _line('فواتير الفترة', '${x['invoiceCount']}'),
+                    _line('إيراد اللعب', _money(x['play'])),
+                    _line('إيراد الطلبات', _money(x['food'])),
+                    const Divider(),
+                    _line('فواتير نقدية', _money(x['cash'])),
+                    _line('المحفظة', _money(x['wallet'])),
+                    _line('من رصيد العملاء', _money(x['prepaid'])),
+                    _line('فواتير آجلة', _money(x['deferred'])),
+                    const Divider(),
+                  ],
                   _line('إجمالي الفواتير', _money(x['sales'])),
                   _line('مصروفات الوردية المسجلة', _money(x['postedExpenses'])),
                   _line('المرتبات المسجلة', _money(x['accruedPay'])),
                   _line('تكلفة التوريدات', _money(x['stockPurchases'])),
                   _line('تقدير نتيجة التشغيل', _money(x['operatingEstimate'])),
                   _line('الآجل القائم حالياً', _money(x['openDebt'])),
+                  if (x['drawer']!=null)
+                    Container(margin:const EdgeInsets.all(10),
+                      decoration:BoxDecoration(color:Colors.teal.withValues(alpha:.12), borderRadius:BorderRadius.circular(12)),
+                      child:_line('المتوقع في الدرج الآن',_money(x['drawer']))),
                   _line('أصناف قربت تخلص', '${x['shortages']}'),
                 ],
               ),
@@ -230,18 +245,54 @@ class PayrollScreen extends StatefulWidget {
 
 class _PayrollState extends State<PayrollScreen> {
   late Future<List> data = load();
-  Future<List> load() async => await widget.api.request('/api/payroll') as List;
-  void refresh() {
-    final f = load();
-    setState(() {
-      data = f;
-    });
+  DateTime? selectedMonth;
+  Future<List> load() async => await widget.api.request(selectedMonth==null
+    ? '/api/payroll' : '/api/payroll?month=${_month(selectedMonth!)}') as List;
+  void refresh() => setState(() => data=load());
+
+  Future<void> attendance(Map person) async {
+    const labels = {'shift':'حاضر بالوردية', 'present':'حاضر يدوي', 'absent':'غائب', 'leave':'إجازة','unset':'غير مسجل'};
+    final days = (person['days'] as List).whereType<Map>().toList().reversed;
+    final chosen = await showDialog<(String,String)>(context:context,builder:(ctx)=>AlertDialog(
+      title:Text("حضور ${person['fullName']} • ${person['period']}"),
+      content: SizedBox(width:440,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        const Text('الوردية تسجّل الحضور تلقائيًا. اختار يوم من غير وردية لتحديد حالته. التسجيل اليدوي مش بيخصم من الراتب.'),
+        for(final day in days) ListTile(
+          contentPadding:EdgeInsets.zero,
+          title:Text("${day['date']}  •  ${labels[day['status']] ?? '—'}"),
+          subtitle: day['status']=='shift' ? Text("${day['firstIn']} – ${day['lastOut']}  •  ${hours(day['seconds'])}") : null,
+          trailing:day['status']=='shift' ? const Icon(Icons.verified_outlined,color:Colors.teal) :
+            PopupMenuButton<String>(tooltip:'تسجيل الحضور أو الغياب',
+              onSelected:(v)=>Navigator.pop(ctx,(day['date'].toString(),v)),
+              itemBuilder:(_)=>[for(final k in ['present','absent','leave','unset'])
+                PopupMenuItem(value:k,child:Text(labels[k]!))]),
+        ),
+      ]))),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إغلاق'))],
+    ));
+    if (chosen==null || !mounted) return;
+    try {
+      await widget.api.request("/api/payroll/${person['id']}/attendance",body:{'date':chosen.$1,'status':chosen.$2});
+      if (mounted) refresh();
+    } on Object catch (e) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(_error(e))));
+    }
   }
 
+  String hours(dynamic seconds) {
+    final minutes=((seconds as num?)?.toInt() ?? 0) ~/ 60;
+    return '${minutes~/60} س ${minutes%60} د';
+  }
+
+  void monthStep(int n) {
+    final m=selectedMonth ?? DateTime.now();
+    selectedMonth=DateTime(m.year,m.month+n);
+    refresh();
+  }
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: const Text('المرتبات والسُلف'),
+      title: const Text('الحضور والمرتبات'),
       actions: [
         IconButton(
           tooltip: 'تحديث',
@@ -261,24 +312,40 @@ class _PayrollState extends State<PayrollScreen> {
         return ListView(
           padding: const EdgeInsets.all(12),
           children: [
+            Row(children:[
+              IconButton(tooltip:'الشهر السابق',onPressed:()=>monthStep(-1),icon:const Icon(Icons.chevron_right)),
+              Expanded(child:Text(state.data!.first['period']?.toString() ?? _month(selectedMonth??DateTime.now()),
+                textAlign:TextAlign.center,style:Theme.of(context).textTheme.titleMedium)),
+              IconButton(tooltip:'الشهر التالي',onPressed:selectedMonth!=null && _month(selectedMonth!).compareTo(_month(DateTime.now()))<0
+                ? ()=>monthStep(1) : null,icon:const Icon(Icons.chevron_left)),
+            ]),
             for (final x in state.data!)
-              Card(
-                child: ListTile(
-                  title: Text('${x['fullName']}'),
-                  subtitle: Text('رصيد المستحقات: ${_money(x['balance'])}'),
-                  trailing: const Icon(Icons.chevron_left),
-                  onTap: () async {
-                    await Navigator.push(
-                      context,
-                      MaterialPageRoute<void>(
-                        builder: (_) =>
-                            _PayrollDetail(api: widget.api, id: x['id'] as int),
-                      ),
-                    );
-                    if (mounted) refresh();
-                  },
-                ),
-              ),
+              Card(child:Padding(padding:const EdgeInsets.all(14),child:Column(
+                crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+                  Text(x['fullName'].toString(),style:Theme.of(context).textTheme.titleMedium),
+                  if(x['days'] is List) ...[
+                    const SizedBox(height:10),
+                    Wrap(spacing:8,runSpacing:6,children:[
+                      for(final pair in [('حضور',x['present']),('غياب',x['absent']),('إجازة',x['leave']),('الورديات',hours(x['seconds']))])
+                        Container(padding:const EdgeInsets.symmetric(vertical:7,horizontal:10),
+                          decoration:BoxDecoration(color:Theme.of(context).colorScheme.surfaceContainerHighest,
+                            borderRadius:BorderRadius.circular(10)),child:Text('${pair.$1}  ${pair.$2}')),
+                    ]),
+                    const SizedBox(height:8),
+                    Text("مرتب الشهر ${_money(x['salary'])}  •  سلف ${_money(x['advance'])}  •  صرف ${_money(x['paid'])}"),
+                  ],
+                  const Divider(),
+                  Text("الرصيد الكلي المستحق  ${_money(x['balance'])}",style:const TextStyle(fontWeight:FontWeight.bold)),
+                  const SizedBox(height:8),
+                  Wrap(spacing:8,runSpacing:4,children:[
+                    if(x['days'] is List) OutlinedButton(onPressed:()=>attendance(x as Map),child:const Text('سجل الحضور والغياب')),
+                    FilledButton(onPressed:() async {
+                      await Navigator.push(context,MaterialPageRoute<void>(builder:(_)=>_PayrollDetail(api:widget.api,id:x['id'] as int)));
+                      if(mounted) refresh();
+                    },child:const Text('المرتب والصرف')),
+                  ]),
+                ]))),
+
           ],
         );
       },

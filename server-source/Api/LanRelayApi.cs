@@ -4,7 +4,7 @@ using System.Security.Cryptography;
 
 namespace CyberCafe.Api.Api;
 
-public record RelayClaim(string Key, string Instance, bool Online, string? State, bool GameLive, int? Controllers, int? OverlayRevision);
+public record RelayClaim(string Key, string Instance, bool Online, string? State, bool GameLive, int? Controllers, int? OverlayRevision, bool MultiReady=false);
 public static class LanRelayApi
 {
     // This lease elects one LAN writer per console. The relay is only a transport;
@@ -63,6 +63,7 @@ public static class LanRelayApi
                 }
                 return Results.Json(new {writer=false,locked=true});
             }
+            if(d.RelayWriterId!=req.Instance) d.ControllersAt=null;
             d.RelayWriterId=req.Instance; d.RelayWriterUntil=now+15;
             d.PairedAt??=now; d.RelaySeenAt=now; d.LastSeenAt=now; d.Online=true; d.LastError=null;
             var active=await db.Sessions.Include(s=>s.Items).FirstOrDefaultAsync(s=>s.DeviceId==id && (s.State=="running" || s.State=="paused" || s.State=="ended"));
@@ -75,11 +76,11 @@ public static class LanRelayApi
             var locked=active==null || active.State!="running" || SessionCalc.Remaining(active,now)<=0;
             if(req.GameLive)
             {
-                d.LastHeartbeatAt=now;
+
                 // A changing state.log confirms the game-side plugin, not merely the FTP connection.
                 if(req.State is "locked" or "unlocked") { d.InputLockState=req.State; d.InputLockReportedAt=now; d.PadLocked=req.State=="locked"?1:0; }
-                var tier=PadPricing.Observe(d,active,req.Controllers,now);
-                if(tier!=null && active!=null) { SessionCalc.ChangeRate(active,now,tier.Rate,tier.Label); SessionAudit.Add(db,active,"auto_pad_rate",ctx); }
+                PadPricing.Apply(db,d,active,req.State=="unlocked" ? req.Controllers : null,now,req.MultiReady);
+                d.LastHeartbeatAt=now;
             }
             else { d.Controllers=null; d.ControllersAt=null; d.InputLockReportedAt=null; }
             var bill=active==null?0:SessionCalc.TimeCharge(active,now)+SessionCalc.ItemsTotal(active);

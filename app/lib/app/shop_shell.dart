@@ -24,7 +24,8 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   final joinCode = TextEditingController();
   String entry = 'login';
   int filter = 0;
-  bool pictureLayout = false;
+  bool pictureLayout = true;
+  String? stationFilter;
   final Set<dynamic> _starting = {};
   final Set<int> _extending = {};
   bool _deviceDialogOpen = false;
@@ -471,6 +472,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   }
 
   Future<void> clear({String? reason}) async {
+    stationFilter = null;
     if (!mounted) return;
     setState(() {
       ++generation;
@@ -671,7 +673,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final connected = api != null;
     final width = MediaQuery.sizeOf(context).width;
     wide = width >= 900;
-    columns = width >= 1500
+    columns = pictureLayout ? (width < 340 ? 1 : width < 620 ? 2 : width < 820 ? 3 : 4) : width >= 1500
         ? 4
         : width >= 1150
         ? 3
@@ -740,7 +742,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                   ? desktopConsole(colors)
                   : Center(
                       child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 540),
+                        constraints: BoxConstraints(maxWidth: connected && pictureLayout ? 900 : 540),
                         child: connected ? board(colors) : loginForm(colors),
                       ),
                     ),
@@ -1168,7 +1170,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final free = shown
         .where((d) => _online(d) && d['session'] == null)
         .length;
-    final filtered = shown.where((d) => switch (filter) {
+    final filtered = shown.where(matchesStation).where((d) => switch (filter) {
       1 => _playing(d,old),
       4 => d['session'] != null && !_playing(d,old),
       2 => _online(d) && d['session'] == null,
@@ -1401,6 +1403,111 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     );
   }
 
+  bool matchesStation(Map row) => stationFilter == null || row['type'] == stationFilter;
+
+  Widget stationPicker({required List<Map<String,dynamic>> shown}) => PopupMenuButton<String>(
+    tooltip: 'تصفية حسب النشاط',
+    icon: Icon(stationFilter == null ? Icons.tune : deviceIcon(stationFilter),
+      color: stationFilter == null ? null : const Color(0xffd49b12)),
+    initialValue: stationFilter ?? '*',
+    onSelected: (type) => setState(() => stationFilter = type == '*' ? null : type),
+    itemBuilder: (_) => [
+      PopupMenuItem(value: '*', child: Text('كل الأنشطة  (${shown.length})')),
+      for (final type in stationLabels.keys)
+        if (shown.any((row) => row['type'] == type))
+          PopupMenuItem(value: type, child: Row(mainAxisSize: MainAxisSize.min, children: [
+            SizedBox(width: 36, child: DeviceArtwork(type: type,height: 32)),
+            const SizedBox(width: 10),
+            Text('${deviceTypeLabel(type)}  (${shown.where((d) => d['type'] == type).length})'),
+          ])),
+    ],
+  );
+
+  Widget stationTile(ColorScheme colors, Map<String,dynamic> row, bool old) {
+    final type = row['type']?.toString();
+    final cafe = type == 'cafe';
+    final s = row['session'] as Map?;
+    final status = deviceStatus(row,old);
+    final bill = liveSession(s, s?['_local'] == true ? 0 : boardDrift(old,s));
+    final open = s?['openTime'] == true;
+    final tap = deviceCardAction(row,old);
+    final dark = colors.brightness == Brightness.dark;
+    final ink = dark ? const Color(0xfff4f5f8) : const Color(0xff141b27);
+    final muted = dark ? const Color(0xffb6bbc5) : const Color(0xff4f5b69);
+    final warning = status.ended || status.tone == 3;
+    const gold = Color(0xffffc539);
+    final amber = dark ? gold : const Color(0xff805200);
+    final cyan = dark ? const Color(0xff67dffa) : const Color(0xff006782);
+    final accent = old ? muted : warning ? (dark ? const Color(0xffff8289) : const Color(0xffaf2338))
+      : status.idle || status.tone == 2 ? amber : cyan;
+    final pads = row['controllers'];
+    final ps = type == 'ps4' || type == 'ps5';
+    final mode = s?['playLabel'] ?? 'عادي';
+    final note = old ? 'آخر تحديث' : row['controlPending'] == true ? 'في انتظار تأكيد اللعب'
+      : cafe ? 'الطلبات فقط' : s == null ? deviceTypeLabel(type)
+      : ps ? "${mode == 'عادي' ? 'سنجل' : mode}${pads is num && pads > 0 ? ' • $pads دراع' : ' • ${egpLabel(s['rate'])}/ساعة'}"
+      : deviceTypeLabel(type);
+    final button = s == null ? (old ? 'حدّث البيانات' : tap == null ? 'غير متاح' : cafe ? 'فتح ترابيزة' : 'ابدأ جلسة')
+      : cafe ? 'إدارة الطلبات' : 'تفاصيل الجلسة';
+    Widget metric(String label,String value,Color color) => Expanded(child: Container(
+      padding: const EdgeInsets.symmetric(vertical: 7,horizontal: 4),
+      decoration: BoxDecoration(color: ink.withValues(alpha: .055),borderRadius: BorderRadius.circular(10)),
+      child: Column(children: [
+        Text(label,style: TextStyle(fontSize: 10,color: muted),maxLines: 1,overflow: TextOverflow.ellipsis),
+        const SizedBox(height: 3),
+        FittedBox(fit: BoxFit.scaleDown, child: Text(value,textDirection: TextDirection.ltr,
+          style: TextStyle(fontSize: 15,color: color,fontWeight: FontWeight.bold))),
+      ]),
+    ));
+    return Material(
+      color: dark ? const Color(0xff171a20) : Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: s == null ? muted.withValues(alpha:.23) : accent.withValues(alpha:.60))),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(key: ValueKey("device-card-${row['id']}"), onTap: tap,
+        child: Padding(padding: const EdgeInsets.all(11), child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text(row['name']?.toString() ?? deviceTypeLabel(type),maxLines: 1,overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 16,color: ink,fontWeight: FontWeight.bold)),
+            const SizedBox(height: 3),
+            Row(children: [
+              Icon(Icons.circle,size: 7,color: accent), const SizedBox(width: 5),
+              Expanded(child: Text(old ? 'بيانات محفوظة' : cafe && status.running && !status.ended ? 'ترابيزة مفتوحة' : status.label,
+                maxLines: 1,overflow: TextOverflow.ellipsis,style: TextStyle(color: accent,fontSize: 11,fontWeight: FontWeight.bold))),
+            ]),
+            if (pictureLayout) Container(
+              margin: const EdgeInsets.symmetric(vertical: 6),
+              decoration: BoxDecoration(gradient: RadialGradient(radius:.68,colors:[
+                (s == null ? gold : accent).withValues(alpha: dark ? .15 : .20), Colors.transparent])),
+              child: DeviceArtwork(type: type, height: wide ? 118 : 96),
+            ) else const SizedBox(height: 12),
+            if (s != null) Row(children: [
+              metric('الحساب',egpLabel(bill.total),amber),
+              const SizedBox(width: 5),
+              metric(open ? 'المدة' : 'المتبقي',hms(open ? bill.elapsed : bill.remaining),warning ? accent : cyan),
+            ]) else Center(child: FittedBox(fit: BoxFit.scaleDown,child: Text(
+              cafe ? 'من غير رسوم وقت' : '${egpLabel(row['hourlyRate'])} / ساعة',
+              style: TextStyle(fontSize: 14,color: ink,fontWeight: FontWeight.bold)))),
+            const Spacer(),
+            Padding(padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(note,textAlign: TextAlign.center,maxLines: 2,overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12,color: row['controlPending'] == true ? amber : muted))),
+            FilledButton(onPressed: tap,
+              style: FilledButton.styleFrom(backgroundColor: status.ended ? const Color(0xffff8589) : gold,
+                foregroundColor: const Color(0xff17150f), minimumSize: const Size(0,44),
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11))),
+              child: FittedBox(fit: BoxFit.scaleDown,child: Row(mainAxisSize: MainAxisSize.min,children:[
+                Icon(s == null ? Icons.add_circle_outline : Icons.visibility_outlined,size: 16),
+                const SizedBox(width: 5),
+                Text(button,style: const TextStyle(fontWeight: FontWeight.bold,fontSize: 13)),
+              ]))),
+          ],
+        )),
+      ),
+    );
+  }
+
   Future<void> restoreLayout() async {
     try {
       final value = await storage.read(key: 'cybertime-device-layout');
@@ -1454,6 +1561,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
             ),
           ),
         ]))),
+        stationPicker(shown: devices),
         layoutPicker(),
         OutlinedButton.icon(
           onPressed: refreshing ? null : refresh,
@@ -1491,7 +1599,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     return LayoutBuilder(
       builder: (ctx, constraints) {
         // Stretch cards to fill the full width — no empty gap on the side.
-        final cols = (constraints.maxWidth / 300).floor().clamp(1, 6);
+        final cols = (constraints.maxWidth / (pictureLayout ? 245 : 300)).floor().clamp(1, 7).toInt();
         return SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1528,6 +1636,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   }
 
   Widget consoleCard(ColorScheme colors, Map<String, dynamic> row, bool old) {
+    if (pictureLayout || row['type'] == 'cafe') return stationTile(colors, row, old);
     final dark = colors.brightness == Brightness.dark;
     final st = deviceStatus(row, old);
     final session = row['session'] as Map?;
@@ -1631,7 +1740,6 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                     ),
                   ],
                 ),
-                if (pictureLayout) DeviceArtwork(type: row['type']?.toString()),
                 const SizedBox(height: 16),
                 Center(
                   child: RingClock(
@@ -1722,7 +1830,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                         height: 46,
                         child: OutlinedButton(
                           onPressed: sid == null || sid <= 0 || old || openTime ||
-                                  (session?['state'] != 'running' && session?['state'] != 'paused')
+                                  (session['state'] != 'running' && session['state'] != 'paused')
                               ? null : () => quickExtend(sid, 15),
                           style: OutlinedButton.styleFrom(
                             padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -1756,7 +1864,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     final shown = expired ? <Map<String, dynamic>>[] : devices;
     final online = shown.where(_online).length;
     final active = shown.where((d) => _playing(d,old)).length;
-    final filtered = shown
+    final filtered = shown.where(matchesStation)
         .where(
           (d) => switch (filter) {
             1 => _playing(d,old),
@@ -1843,9 +1951,9 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                 colors,
                 Icons.account_balance_wallet_outlined,
                 stats?['todayTotal'] == null ? '—' : egpLabel(stats!['todayTotal']),
-                'فواتير اليوم (إيراد مسجل)',
+                'فواتير اليوم',
               ),
-              stat(colors, Icons.pending_actions_outlined, stats == null ? '—' : egpLabel(stats['outstandingSessions']), 'حسابات جلسات غير محصلة', tone: 2),
+              stat(colors, Icons.pending_actions_outlined, stats == null ? '—' : egpLabel(stats['outstandingSessions']), 'غير محصّل', tone: 2),
               if(!isOwner) stat(colors, Icons.schedule, shiftClock, 'مدة ورديتي'),
               stat(
                 colors,
@@ -1858,7 +1966,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                 colors,
                 Icons.wifi,
                 '$online من ${shown.length}',
-                'جهاز متصل بالشبكة',
+                'جاهز أو متصل',
               ),
               InkWell(
                 onTap: openAlarms,
@@ -1887,11 +1995,12 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                   style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                 ),
               ),
+              stationPicker(shown: shown),
               layoutPicker(),
-              FilledButton.tonalIcon(
+              if (!kIsWeb) IconButton(
                 onPressed: openSearch,
                 icon: const Icon(Icons.wifi_find_outlined, size: 18),
-                label: const Text('بحث عن PS4 / PS5'),
+                tooltip: 'بحث عن PS4 / PS5',
               ),
             ],
           ),
@@ -1962,6 +2071,11 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
 
   /// Five summary tiles: one row on a PC, two per row on a phone.
   Widget statsGrid(List<Widget> tiles) {
+    if (pictureLayout && !wide) {
+      return SingleChildScrollView(scrollDirection:Axis.horizontal,child:Row(children:[
+        for (final tile in tiles) SizedBox(width:(MediaQuery.sizeOf(context).width-24)/2, child:tile),
+      ]));
+    }
     final per = wide ? tiles.length : 2;
     return Column(
       children: [
@@ -2043,7 +2157,23 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   List<Map<String, dynamic>> get activeAlarms =>
       criticalAlarms.where((a) => !_dismissed.contains(_alarmId(a))).toList();
 
+  int? _lastAutoRateId;
+  String? _rateScope;
   void handleAlarms() {
+    final notices = alarms.where((a) => a['type']=='auto_rate').toList();
+    if (_rateScope != _syncScope) {
+      _rateScope = _syncScope;
+      _lastAutoRateId = null;
+    }
+    final last = _lastAutoRateId;
+    _lastAutoRateId = notices.fold<int>(last ?? 0, (v, a) => math.max(v, _alarmId(a)));
+    if (last != null) {
+      final messages = notices.where((a) => _alarmId(a)>last)
+          .map((a) => "${a['deviceName']} · ${a['message']}").join('\n');
+      if (messages.isNotEmpty && mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text(messages)));
+      }
+    }
     final live = criticalAlarms.map(_alarmId).toSet();
     // forget alarms that resolved so a future repeat sirens again
     _sirened.removeWhere((id) => !live.contains(id));
@@ -2306,7 +2436,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
               Card(
                 child: ListTile(
                   leading: const Icon(Icons.payments_outlined),
-                  title: const Text('المرتبات والسُلف'),
+                  title: const Text('الحضور والمرتبات'),
                   trailing: const Icon(Icons.chevron_left),
                   onTap: () => pushScreen(PayrollScreen(api: client)),
                 ),
@@ -2413,6 +2543,7 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
   }
 
   Widget deviceCard(Map<String, dynamic> row, bool old, ColorScheme colors) {
+    if (pictureLayout || row['type'] == 'cafe') return stationTile(colors, row, old);
     final session = row['session'] as Map?;
     final running = session?['state'] == 'running';
     final original = (session?['remainingSeconds'] as num?)?.toInt() ?? 0;
@@ -2520,7 +2651,6 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                     ),
                   ],
                 ),
-                if (pictureLayout) DeviceArtwork(type: row['type']?.toString()),
                 const SizedBox(height: 6),
                 Align(
                   alignment: AlignmentDirectional.centerStart,
@@ -2688,6 +2818,10 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
             if (d['id'] == row['id']) d['session'] = fresh;
           }
         });
+        if (row['type'] == 'cafe') {
+          await showSession({...row, 'session': res}, row['name'].toString());
+          return;
+        }
         snack(row['relay']==true
             ? 'بدأ الحساب على ${row['name']}. راجع تأكيد الجهاز من الكارت.'
             : 'بدأت الجلسة على ${row['name'] ?? 'الجهاز'}');

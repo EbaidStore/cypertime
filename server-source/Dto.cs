@@ -44,7 +44,7 @@ public static class Dto
         isVirtual = d.IsVirtual,
         // Real PS consoles are "connected" only while the local agent keeps reporting them (fresh
         // heartbeat within 60s); billiards is always on; PCs and virtual devices keep their raw flag.
-        online = d.Type == "billiard" ? true
+        online = d.Type is "billiard" or "pingpong" or "cafe" or "racing" or "foosball" || (d.Type == "pc" && d.IsVirtual) ? true
             : d.IsVirtual ? d.Online
             : (d.Type == "ps4" || d.Type == "ps5")
                 ? Api.LanRelayApi.Connected(d, now)
@@ -58,7 +58,7 @@ public static class Dto
         hourlyRate = Money.Egp(d.HourlyRate),
         doubleRate = d.DoubleRate is int dr ? Money.Egp(dr) : (decimal?)null,
         multiRate = d.MultiRate is int mr ? Money.Egp(mr) : (decimal?)null,
-        controllers = !d.IsVirtual && d.HeartbeatsEnabled && d.LastHeartbeatAt is long cb && now - cb <= 45 ? d.Controllers : null,
+        controllers = !d.IsVirtual && d.HeartbeatsEnabled && d.LastHeartbeatAt is long cb && now >= cb && now - cb <= Services.PadPricing.MaxGap ? d.Controllers : null,
         defaultMinutes = d.DefaultMinutes,
         active = d.Active,
         sortOrder = d.SortOrder,

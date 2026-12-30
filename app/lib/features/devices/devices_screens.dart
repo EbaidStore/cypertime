@@ -280,10 +280,10 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
   Future<void> save({bool close = true}) async {
     if (busy) return;
     final deviceName = name.text.trim();
-    final rateValue = double.tryParse(
+    final rateValue = type == 'cafe' ? 0.0 : double.tryParse(
       asciiDigits(rate.text).trim().replaceAll(',', '.'),
     );
-    final minutesValue = int.tryParse(asciiDigits(minutes.text).trim());
+    final minutesValue = type == 'cafe' ? 60 : int.tryParse(asciiDigits(minutes.text).trim());
     String? problem;
     bool validOptional(TextEditingController c) {
       final raw = asciiDigits(c.text).trim().replaceAll(',', '.');
@@ -291,11 +291,12 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
       final n = double.tryParse(raw);
       return n != null && n.isFinite && n >= 0 && n <= 10000 && (n * 100 - (n * 100).round()).abs() < .00001;
     }
+    final ps = type == 'ps4' || type == 'ps5';
     if (deviceName.isEmpty || deviceName.length > 80) {
       problem = 'اكتب اسم الجهاز';
-    } else if (rateValue == null || !rateValue.isFinite || rateValue <= 0 || rateValue > 10000) {
+    } else if (rateValue == null || !rateValue.isFinite || (type != 'cafe' && rateValue <= 0) || rateValue > 10000) {
       problem = 'سعر الساعة لازم يكون رقم أكبر من صفر';
-    } else if (!validOptional(doubleRate) || !validOptional(multiRate)) {
+    } else if (ps && (!validOptional(doubleRate) || !validOptional(multiRate))) {
       problem = 'راجع أسعار الزوجي والمالتي (رقمان عشريان بحد أقصى)';
     } else if (minutesValue == null || minutesValue < 1 || minutesValue > 600) {
       problem = 'المدة الافتراضية من دقيقة لـ ٦٠٠';
@@ -317,8 +318,8 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
             'type': type,
             'hourlyRate': rateValue,
             'defaultMinutes': minutesValue,
-            'doubleRate': optionalRate(doubleRate),
-            'multiRate': optionalRate(multiRate),
+            'doubleRate': ps ? optionalRate(doubleRate) : 0,
+            'multiRate': ps ? optionalRate(multiRate) : 0,
             'sortOrder': int.tryParse(asciiDigits(sortOrder.text).trim()),
           },
           method: 'PUT',
@@ -332,8 +333,8 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
             'hourlyRate': rateValue,
             'defaultMinutes': minutesValue,
             'isVirtual': true,
-            'doubleRate': optionalRate(doubleRate),
-            'multiRate': optionalRate(multiRate),
+            'doubleRate': ps ? optionalRate(doubleRate) : 0,
+            'multiRate': ps ? optionalRate(multiRate) : 0,
           },
         );
       }
@@ -641,7 +642,7 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(16),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -680,19 +681,37 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
                 ),
               ),
               const SizedBox(height: 12),
-              SegmentedButton<String>(
-                showSelectedIcon: false,
-                segments: const [
-                  ButtonSegment(value: 'ps4', label: Text('PS4')),
-                  ButtonSegment(value: 'ps5', label: Text('PS5')),
-                  ButtonSegment(value: 'pc', label: Text('كمبيوتر')),
-                  ButtonSegment(value: 'billiard', label: Text('بلياردو')),
-                ],
-                selected: {type},
-                onSelectionChanged: (value) =>
-                    setState(() => type = value.first),
-              ),
+              LayoutBuilder(builder: (context, constraints) {
+                final count = constraints.maxWidth < 286 ? 2 : constraints.maxWidth < 540 ? 3 : 4;
+                final width = (constraints.maxWidth - 8 * (count - 1)) / count;
+                return Wrap(spacing: 8,runSpacing: 8,children: [
+                  for (final entry in stationLabels.entries)
+                    SizedBox(width: width, child: Semantics(
+                      selected: type == entry.key,
+                      child: OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.all(7),
+                          backgroundColor: type == entry.key ? colors.primaryContainer : null,
+                          foregroundColor: type == entry.key ? colors.onPrimaryContainer : colors.onSurface,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                          side: BorderSide(color: type == entry.key ? colors.primary : colors.outlineVariant)),
+                        onPressed: busy ? null : () => setState(() {
+                          type = entry.key;
+                          error = null;
+                        }),
+                        child: Column(mainAxisSize: MainAxisSize.min,children: [
+                          DeviceArtwork(type: entry.key,height: 54),
+                          const SizedBox(height: 6),
+                          FittedBox(fit: BoxFit.scaleDown,child: Text(entry.value,style: const TextStyle(fontSize: 12))),
+                        ]),
+                      ),
+                    )),
+                ]);
+              }),
               const SizedBox(height: 12),
+              if (type == 'cafe')
+                const Text('الترابيزة للطلبات فقط. الوقت مش بيتحسب على الفاتورة.')
+              else
               Row(
                 children: [
                   Expanded(
@@ -743,7 +762,7 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
                           decimal: true,
                         ),
                         decoration: const InputDecoration(
-                          labelText: 'سعر الزوجي (دراعين)',
+                          labelText: 'سعر الزوجي (يدوي فقط)',
                           border: OutlineInputBorder(),
                         ),
                       ),
@@ -756,7 +775,7 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
                           decimal: true,
                         ),
                         decoration: const InputDecoration(
-                          labelText: 'سعر المالتي (3 دراعات+)',
+                          labelText: 'سعر المالتي (٣ أو ٤ دراعات)',
                           border: OutlineInputBorder(),
                         ),
                       ),
@@ -766,7 +785,7 @@ class _DeviceFormSheetState extends State<DeviceFormSheet> {
                 const Padding(
                   padding: EdgeInsets.only(top: 6),
                   child: Text(
-                    'الجهاز بيعدّ الدراعات بنفسه ويحوّل الجلسة زوجي أو مالتي تلقائيًا. فصل دراع ما بيقللش السعر.',
+                    'مع بلجن العدّ، دراع أو اتنين يفضلوا سنجل. ٣ أو ٤ دراعات لمدة ١٠ ثواني يفعّلوا المالتي لو سعره أعلى. فصل دراع ما بيقللش السعر.',
                     style: TextStyle(fontSize: 11),
                   ),
                 ),
@@ -981,7 +1000,6 @@ class _DevicesScreenState extends State<DevicesScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
     final rows = devices ?? <Map<String, dynamic>>[];
     return Scaffold(
       appBar: AppBar(
@@ -1026,16 +1044,11 @@ class _DevicesScreenState extends State<DevicesScreen> {
                     Card(
                       margin: const EdgeInsets.only(bottom: 8),
                       child: ListTile(
-                        leading: iconChip(
-                          colors,
-                          Icons.sports_esports_outlined,
-                          tone: device['online'] == true ? 0 : 3,
-                        ),
+                        leading: SizedBox(width: 40, child: DeviceArtwork(type: device['type']?.toString(), height: 42)),
                         title: Text(device['name']?.toString() ?? ''),
-                        subtitle: Text(
-                          '${device['type']} · ${egpLabel(device['hourlyRate'])}/ساعة'
-                          ' · ${device['online'] == true ? 'متصل' : 'مش متصل'}',
-                        ),
+                        subtitle: Text(device['type']=='cafe' ? 'طلبات فقط' :
+                          "${deviceTypeLabel(device['type'])} · ${egpLabel(device['hourlyRate'])}/ساعة"
+                          " · ${device['isVirtual']==true ? 'يدوي' : device['online'] == true ? 'متصل' : 'مش متصل'}"),
                         trailing: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [

@@ -118,7 +118,7 @@ public static class ShopApi
         });
 
         // ---------- invoices ----------
-        app.MapGet("/api/invoices", async (string? day, int? limit, int? beforeId, HttpContext ctx, AppDb db) =>
+        app.MapGet("/api/invoices", async (string? day, string? search, int? limit, int? beforeId, HttpContext ctx, AppDb db) =>
         {
             if (ctx.CurrentShop() == null || !(ctx.Can(Perms.Invoices) || ctx.Can(Perms.Revenue))) return Forbid();
             var take = Math.Clamp(limit ?? 100, 1, 500);
@@ -128,6 +128,12 @@ public static class ShopApi
                 var from = ShopClock.StartOfDay(day);
                 var to = ShopClock.StartOfDay(date.AddDays(1).ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture));
                 q=q.Where(i=>i.IssuedAt>=from && i.IssuedAt<to);
+            }
+            if (!string.IsNullOrWhiteSpace(search)) {
+                var term = search.Trim();
+                if (term.Length > 80) return Results.Json(new {error="البحث بحد أقصى 80 حرف"},statusCode:400);
+                q=q.Where(i=>i.Number.Contains(term) || i.DeviceName.Contains(term) ||
+                    i.Lines.Any(line=>line.Description.Contains(term)));
             }
             if (beforeId is > 0) q = q.Where(i => i.Id < beforeId);
             var rows = await q.OrderByDescending(i => i.Id).Take(take).ToListAsync();

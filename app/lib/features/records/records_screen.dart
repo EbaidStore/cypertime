@@ -13,6 +13,23 @@ class _RecordsScreenState extends State<RecordsScreen> {
   late Future<List<Map<String, dynamic>>> rows;
   final List<int> history=[];
   int? beforeId;
+  String search = '';
+  Future<void> findInvoices() async {
+    final value = await showDialog<String>(context:context,builder:(ctx) {
+      var term = search;
+      return AlertDialog(
+        title: const Text('بحث في كل الفواتير'),
+        content: TextFormField(initialValue:search,autofocus:true,maxLength:80,
+          decoration:const InputDecoration(hintText:'صنف، جهاز أو رقم فاتورة'),
+          onChanged:(v)=>term=v, onFieldSubmitted:(v)=>Navigator.pop(ctx,v)),
+        actions:[
+          TextButton(onPressed:()=>Navigator.pop(ctx,''),child:const Text('مسح الفلتر')),
+          FilledButton(onPressed:()=>Navigator.pop(ctx,term),child:const Text('بحث')),
+        ]);
+    });
+    if (value==null || !mounted) return;
+    search=value.trim(); history.clear(); beforeId=null; refresh();
+  }
   bool get pageMode=>widget.invoices;
 
   @override
@@ -22,7 +39,7 @@ class _RecordsScreenState extends State<RecordsScreen> {
   }
 
   Future<List<Map<String,dynamic>>> load()=>widget.api.request(
-    widget.invoices ? '/api/invoices?limit=20${beforeId==null?"":"&beforeId=$beforeId"}' : '/api/menu'
+    widget.invoices ? '/api/invoices?limit=20${search.isEmpty ? "" : "&search=${Uri.encodeQueryComponent(search)}"}${beforeId==null?"":"&beforeId=$beforeId"}' : '/api/menu'
   ).then((r)=>(r as List).cast<Map<String,dynamic>>());
   void next(int id) => setState(() {history.add(beforeId??0);beforeId=id;rows=load();});
   void back()=>setState(() {final id=history.removeLast();beforeId=id==0?null:id;rows=load();});
@@ -34,8 +51,8 @@ class _RecordsScreenState extends State<RecordsScreen> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: Text(widget.invoices ? 'سجل الفواتير' : 'المشروبات والمخزون'),
-      actions:[IconButton(onPressed:refresh,icon:const Icon(Icons.refresh),tooltip:'تحديث')],
+      title: Text(widget.invoices ? (search.isEmpty ? 'سجل الفواتير' : 'بحث • $search') : 'المشروبات والمخزون'),
+      actions:[if (pageMode) IconButton(onPressed:findInvoices,icon:const Icon(Icons.search),tooltip:'بحث باسم الصنف'), IconButton(onPressed:refresh,icon:const Icon(Icons.refresh),tooltip:'تحديث')],
     ),
     body: SafeArea(
       child: FutureBuilder<List<Map<String, dynamic>>>(
@@ -58,6 +75,7 @@ class _RecordsScreenState extends State<RecordsScreen> {
           if (data.isEmpty)
             return Center(child:Column(mainAxisSize:MainAxisSize.min,children:[
               Text(widget.invoices?'مفيش فواتير تانية':'مفيش أصناف لسه'),
+              if(search.isNotEmpty) TextButton(onPressed:findInvoices,child:const Text('تعديل البحث')),
               if(history.isNotEmpty) TextButton(onPressed:back,child:const Text('الصفحة السابقة'))
             ]));
           return ListView(

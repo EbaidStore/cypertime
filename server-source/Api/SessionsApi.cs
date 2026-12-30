@@ -59,12 +59,14 @@ public static class SessionsApi
             if (!d.IsVirtual && d.Type != "billiard" && !LanRelayApi.Connected(d, Clock.Now))
                 return Results.Json(new { error = "الجهاز مش متصل بالشبكة. اتأكد إن البايلود شغال." }, statusCode: 409);
 
-            var openTime = req.OpenTime == true;
+            var table = d.Type == "cafe";
+            if (table && req.Rate != null) return CustomerApi.Error("الترابيزة للطلبات فقط");
+            var openTime = table || req.OpenTime == true;
             var minutes = openTime ? SessionCalc.OpenTimeLimitMinutes : req.Minutes ?? d.DefaultMinutes;
             if (!openTime && (minutes is < 1 or > 600)) return CustomerApi.Error("المدة من دقيقة إلى 600 دقيقة");
-            var label = string.IsNullOrWhiteSpace(req.PlayLabel) ? "عادي" : req.PlayLabel.Trim();
-            var tier = SessionCalc.TierRate(d, label);
-            if (tier is not > 0) return CustomerApi.Error("نمط اللعب غير متاح؛ راجع أسعار الجهاز");
+            var label = table ? "طلبات" : string.IsNullOrWhiteSpace(req.PlayLabel) ? "عادي" : req.PlayLabel.Trim();
+            var tier = table ? (int?)0 : SessionCalc.TierRate(d, label);
+            if (tier == null || (!table && tier <= 0)) return CustomerApi.Error("نمط اللعب غير متاح؛ راجع أسعار الجهاز");
             if (req.Rate != null && !ctx.IsOwner()) return Forbid();
             if (req.Rate is decimal r && (r < 0.01m || r > 10000m || decimal.Round(r, 2) != r))
                 return CustomerApi.Error("اكتب سعر ساعة صحيح بحد أقصى منزلتين عشريتين");
@@ -194,7 +196,7 @@ public static class SessionsApi
             var res = await gw.For(d).PauseAsync(d);
             if (!res.Ok) return Results.Json(new { error = res.Error }, statusCode: 502);
 
-            s.State = "paused"; d.InputLockReportedAt = null;
+            s.State = "paused"; d.InputLockReportedAt = null; d.ControllersAt=null;
             s.PausedAt = Clock.Now;
             SessionAudit.Add(db, s, "pause", ctx);
             await db.SaveChangesAsync();
@@ -224,7 +226,7 @@ public static class SessionsApi
             now = Clock.Now;
             if (s.PausedAt is long paused) s.PausedSeconds += (int)Math.Max(0, now - paused);
             s.PausedAt = null;
-            s.State = "running"; d.InputLockReportedAt = null;
+            s.State = "running"; d.InputLockReportedAt = null; d.ControllersAt=null;
             SessionAudit.Add(db, s, "resume", ctx);
             await db.SaveChangesAsync();
             await tx.CommitAsync();
@@ -352,7 +354,7 @@ public static class SessionsApi
                 (req.ExpectedDeviceId is int expectedDevice && expectedDevice != s.DeviceId) ||
                 (req.ExpectedRatePiastres is int expectedRate && expectedRate != s.Rate))
                 return Results.Json(new {error="بيانات الفاتورة اتغيرت. راجع الجهاز والسعر والمشروبات قبل التحصيل",code="bill_changed"},statusCode:409);
-            var seconds = checked((int)SessionCalc.BillableSeconds(s, now));
+            var seconds = d.Type=="cafe" ? 0 : checked((int)SessionCalc.BillableSeconds(s, now));
             var usedSeconds = method == "prepaid_hours" ? seconds : 0;
             if (method == "prepaid_hours" && (customer!.PrepaidSeconds < usedSeconds || customer.Balance < items))
                 return CustomerApi.Error("دقايق الباقة أو رصيد المشروبات مش كفاية", 409);
@@ -396,7 +398,7 @@ public static class SessionsApi
 
             var minutes = (int)Math.Round(seconds / 60.0);
             var duration = $"{seconds / 3600:00}:{seconds / 60 % 60:00}:{seconds % 60:00}";
-            invoice.Lines.Add(new InvoiceLine
+            if (d.Type != "cafe") invoice.Lines.Add(new InvoiceLine
             {
                 Description = $"وقت لعب {duration} - {d.Name}",
                 Qty = 1,

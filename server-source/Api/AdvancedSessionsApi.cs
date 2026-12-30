@@ -25,6 +25,7 @@ public static class AdvancedSessionsApi
             if (s.DeviceId == req.TargetDeviceId) return Bad("اختار جهاز تاني");
             var source = await db.Devices.FindAsync(s.DeviceId); var target = await db.Devices.FindAsync(req.TargetDeviceId);
             if (source == null || target == null || !target.Active) return Bad("الجهاز الجديد مش متاح");
+            if ((source.Type=="cafe") != (target.Type=="cafe")) return Bad("انقل طلبات الترابيزة لترابيزة تانية فقط");
             if (LanRelayApi.IsRelay(source) != LanRelayApi.IsRelay(target) && !source.IsVirtual && !target.IsVirtual) return Bad("اربط الجهازين بنفس نظام التحكم قبل النقل");
             if (await db.Sessions.AnyAsync(x => x.DeviceId == target.Id && (x.State == "running" || x.State == "paused" || x.State == "ended"))) return Bad("الجهاز الجديد عليه جلسة مفتوحة");
             if (await BookingApi.Overlap(db, target.Id, now, now + SessionCalc.Remaining(s, now), null)) return Bad("الجهاز الجديد عنده حجز يتعارض مع الجلسة");
@@ -71,9 +72,11 @@ public static class AdvancedSessionsApi
             var s = await db.Sessions.Include(x => x.Items).SingleOrDefaultAsync(x => x.Id == id); var now = Clock.Now;
             if (s == null || !Active(s, now)) return Bad("الجلسة مش متاحة للتعديل");
             var device = await db.Devices.FindAsync(s.DeviceId); if (device == null) return Bad("الجهاز غير موجود");
+            if (device.Type=="cafe") return Bad("الترابيزة للطلبات فقط");
             int newRate = Money.ToPiastres(req.HourlyRate); int previousRate = s.Rate;
             if (!ctx.IsOwner() && SessionCalc.TierRate(device, label) != newRate)
                 return Bad("اختار سعرًا مسجلاً في الجهاز؛ السعر المخصص لصاحب المحل فقط", 403);
+            device.ControllersAt=null;
             SessionCalc.ChangeRate(s, now, newRate, label); SessionAudit.Add(db, s, $"rate:{previousRate}->{newRate}:{label}", ctx);
             await db.SaveChangesAsync(); await tx.CommitAsync(); return Results.Json(Dto.Session(s, Clock.Now));
         });
@@ -88,6 +91,7 @@ public static class AdvancedSessionsApi
             if (source == null || target == null || !SessionCalc.IsOpen(source) || !Active(target, now)) return Bad("الجلسة المصدر لازم تكون غير محصلة والهدف شغال أو متوقف مؤقتًا");
             if (source.DeviceId == target.DeviceId) return Bad("لا يمكن دمج جلسات نفس الجهاز");
             var from = await db.Devices.FindAsync(source.DeviceId); var to = await db.Devices.FindAsync(target.DeviceId);
+            if ((from?.Type=="cafe") != (to?.Type=="cafe")) return Bad("مينفعش دمج وقت لعب مع ترابيزة طلبات");
             if (from?.IsVirtual != true || to?.IsVirtual != true) return Bad("الدمج متاح حاليًا بين الأجهزة اليدوية فقط");
             if (await db.CafeOrders.AnyAsync(x => (x.SessionId == source.Id || x.SessionId == target.Id) && x.State == "pending")) return Bad("راجع طلبات الكافيه المعلقة قبل الدمج");
             long combined = SessionCalc.BillableSeconds(source, now) + target.PlannedMinutes * 60L + target.MergedSeconds;

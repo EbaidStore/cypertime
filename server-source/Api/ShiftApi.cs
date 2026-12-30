@@ -165,7 +165,7 @@ public static class ShiftApi
         var stock = await db.MenuItems.Where(x => ids.Contains(x.Id)).ToDictionaryAsync(x => x.Id, x => x.Stock);
         return items.Select(x => new CheckRow(x.Id, x.Name, x.Kind, x.MenuItemId is int id ? stock.GetValueOrDefault(id) : x.Expected)).ToList();
     }
-    private static async Task<(long, long, long)> Totals(AppDb db, Shift shift)
+    internal static async Task<(long, long, long)> Totals(AppDb db, Shift shift)
     {
         var rows = db.Invoices.Where(x => x.ShiftId == shift.Id);
         var cash = await rows.Where(x => x.PaymentMethod == "cash").SumAsync(x => (long)x.Total);

@@ -3,17 +3,74 @@ using CyberCafe.Api.Services;
 using Microsoft.EntityFrameworkCore;
 namespace CyberCafe.Api.Api;
 
+public record AttendanceReq(string? Date,string? Status);
 public record PayrollReq(string? Kind, decimal? Amount, string? Month, string? Method, string? Note, string? RequestId);
 public static class PayrollApi
 {
     public static void Map(WebApplication app)
     {
         var g=app.MapGroup("/api/payroll");
-        g.MapGet("",async (HttpContext ctx,AppDb db)=> {
+        g.MapGet("",async (string? month,HttpContext ctx,AppDb db)=> {
             if(!Allowed(ctx))return Denied();
-            var users=await db.Users.Where(x=>(x.Role=="cashier"||db.PayrollMoves.Any(m=>m.UserId==x.Id))).OrderBy(x=>x.FullName).ToListAsync();
+            var now=Clock.Now;
+            var today=DateOnly.FromDateTime(ShopClock.Local(now).Date);
+            var first=new DateOnly(today.Year,today.Month,1);
+            if (month!=null && (!DateOnly.TryParseExact(month+"-01","yyyy-MM-dd",CultureInfo.InvariantCulture,DateTimeStyles.None,out first)
+                || first>today || first.Year<2000)) return Fail("راجع الشهر");
+            static string Day(DateOnly d)=> d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            var start=ShopClock.StartOfDay(Day(first));
+            var end=Math.Min(now+1,ShopClock.StartOfDay(Day(first.AddMonths(1))));
+            var prefix="attendance."+Day(first)[..7]+"-";
+            var marks=await db.Settings.Where(x=>x.Key.StartsWith(prefix)).ToDictionaryAsync(x=>x.Key,x=>x.Value);
+            var users=await db.Users.Where(x=>(x.Role=="cashier"||db.PayrollMoves.Any(m=>m.UserId==x.Id))).OrderBy(x=>x.FullName).ThenBy(x=>x.Id).ToListAsync();
             var totals=await db.PayrollMoves.GroupBy(x=>x.UserId).Select(x=>new {id=x.Key,balance=x.Sum(m=>m.Kind=="salary" ? (long)m.Amount : -(long)m.Amount)}).ToDictionaryAsync(x=>x.id,x=>x.balance);
-            return Results.Json(users.Select(x=>new {x.Id,x.FullName,x.Active,balance=totals.GetValueOrDefault(x.Id)/100m}));
+            var ranges=(await db.Shifts.Where(x=>x.OpenedAt<end && (x.ClosedAt==null || x.ClosedAt>start))
+                .Select(x=>new {x.CashierId,x.OpenedAt,x.ClosedAt}).ToListAsync()).ToLookup(x=>x.CashierId);
+            var period=Day(first)[..7];
+            var moves=(await db.PayrollMoves.Where(x=>x.Kind=="salary" ? x.Month==period : x.At>=start && x.At<end)
+                .Select(x=>new {x.UserId,x.Amount,x.Kind}).ToListAsync()).ToLookup(x=>x.UserId);
+            return Results.Json(users.Select(u=>{
+                var days=new List<object>();
+                int present=0,absent=0,leave=0;
+                long seconds=0;
+                for(var day=first;day.Month==first.Month && day<=today;day=day.AddDays(1)) {
+                    var date=Day(day);
+                    var a=ShopClock.StartOfDay(date);
+                    var b=ShopClock.StartOfDay(Day(day.AddDays(1)));
+                    if(b<=u.CreatedAt) continue;
+                    var shifts=ranges[u.Id].Where(s=>s.OpenedAt<b && (s.ClosedAt??now+1)>a).ToArray();
+                    var duration=shifts.Sum(s=>Math.Max(0L,Math.Min(s.ClosedAt??now,b)-Math.Max(a,s.OpenedAt)));
+                    seconds+=duration;
+                    var status=shifts.Length>0 ? "shift" : marks.GetValueOrDefault("attendance."+date+"."+u.Id,"unset");
+                    if(status is "shift" or "present") present++;
+                    if(status=="absent") absent++;
+                    if(status=="leave") leave++;
+                    days.Add(new {date,status,seconds=duration,
+                        firstIn=shifts.Length==0?null:ShopClock.Local(Math.Max(a,shifts.Min(s=>s.OpenedAt))).ToString("HH:mm"),
+                        lastOut=shifts.Length==0?null:shifts.Any(s=>s.ClosedAt==null)&&day==today?"مفتوحة":ShopClock.Local(Math.Min(b,shifts.Max(s=>s.ClosedAt??now))).ToString("HH:mm")});
+                }
+                decimal Amount(string kind)=>moves[u.Id].Where(x=>x.Kind==kind).Sum(x=>(long)x.Amount)/100m;
+                return new {u.Id,u.FullName,u.Active,balance=totals.GetValueOrDefault(u.Id)/100m,
+                    period,days,present,absent,leave,seconds,salary=Amount("salary"),advance=Amount("advance"),paid=Amount("payout")};
+            }).ToList());
+        });
+        g.MapPost("/{id:int}/attendance",async (int id,AttendanceReq req,HttpContext ctx,AppDb db)=>{
+            if(!Allowed(ctx))return Denied();
+            if(req.Status is not ("present" or "absent" or "leave" or "unset") ||
+               !DateOnly.TryParseExact(req.Date,"yyyy-MM-dd",CultureInfo.InvariantCulture,DateTimeStyles.None,out var day) ||
+               day.Year<2000 || day>DateOnly.FromDateTime(ShopClock.Local(Clock.Now).Date)) return Fail("راجع التاريخ والحالة");
+            await using var tx=await db.Database.BeginTransactionAsync();
+            await ShiftApi.LockAsync(db);
+            var a=ShopClock.StartOfDay(req.Date!);
+            var b=ShopClock.StartOfDay(day.AddDays(1).ToString("yyyy-MM-dd",CultureInfo.InvariantCulture));
+            if(!await db.Users.AnyAsync(x=>x.Id==id&&x.Role=="cashier"&&x.CreatedAt<b))return Fail("راجع الموظف وتاريخ الانضمام");
+            if(await db.Shifts.AnyAsync(x=>x.CashierId==id && x.OpenedAt<b && (x.ClosedAt==null || x.ClosedAt>a)))
+                return Fail("الحضور مسجل من الوردية",409);
+            var key="attendance."+req.Date+"."+id;
+            var row=await db.Settings.SingleOrDefaultAsync(x=>x.Key==key);
+            if(row==null) db.Settings.Add(new Setting{Key=key,Value=req.Status!}); else row.Value=req.Status!;
+            await db.SaveChangesAsync(); await tx.CommitAsync();
+            return Results.Json(new {ok=true});
         });
         g.MapGet("/{id:int}",async (int id,HttpContext ctx,AppDb db)=> {
             if(!Allowed(ctx))return Denied();

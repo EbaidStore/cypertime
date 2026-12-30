@@ -51,8 +51,8 @@ const storageKey = 'cybercafe-client-v1';
 
 // This build's version. Bump kAppBuild on every release so the update check can
 // compare it against the latest build published on the server.
-const kAppVersion = '1.8.1';
-const kAppBuild = 22;
+const kAppVersion = '1.8.3';
+const kAppBuild = 23;
 
 void main() => runApp(const CyberCafeApp());
 

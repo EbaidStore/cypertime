@@ -12,7 +12,7 @@ public static class ConsoleApi
         {
             ok = CyberCafe.Api.BootStatus.DbOk,
             service = "cybercafe",
-            version = "1.8.1",
+            version = "1.8.3",
             staffJoinRevision = AuthApi.StaffJoinRevision,
             time = Clock.Now,
             dbOk = CyberCafe.Api.BootStatus.DbOk,
@@ -65,11 +65,22 @@ public static class ConsoleApi
             if (d == null) return Results.NotFound();
             var checks = new List<object>();
             void Add(string name, bool? ok, string detail) => checks.Add(new { name, ok, detail });
+            if (d.Type=="ps4" && !d.IsVirtual)
+            {
+                var fresh=d.HeartbeatsEnabled && d.LastHeartbeatAt is long last &&
+                    Clock.Now>=last && Clock.Now-last<=PadPricing.MaxGap && d.Controllers is >=0 and <=4;
+                Add("عدد الدراعات",fresh ? true : null,fresh ? $"الدراعات المتصلة حاليًا: {d.Controllers}" :
+                    "مفيش قراءة حديثة. اتأكد إن الجلسة شغالة واللعبة مفتوحة ونسخة العدّ موجودة.");
+                var configured=d.MultiRate is >0 && d.MultiRate>d.HourlyRate;
+                Add("سعر المالتي",configured ? true : null,configured ?
+                    $"{Money.Label(d.MultiRate!.Value)} ج.م/ساعة بعد ثبات ٣ أو ٤ دراعات لمدة ١٠ ثواني" :
+                    "حدد سعر مالتي أعلى من السنجل لتفعيل التحويل التلقائي.");
+            }
             if (LanRelayApi.IsRelay(d))
             {
                 var now=Clock.Now;
                 Add("اتصال شبكة المحل",LanRelayApi.Connected(d,now),"الربط من تطبيق المحل على نفس الواي فاي؛ لا يحتاج لعبة مفتوحة");
-                Add("نبضة البلجن داخل اللعبة",d.LastHeartbeatAt is long beat && now-beat<=45 && now>=beat,"تحتاج لعبة مفتوحة للتأكد من تنفيذ القفل فقط، وليس لحساب الوقت");
+                Add("نبضة البلجن داخل اللعبة",d.LastHeartbeatAt is long beat && now-beat<=45 && now>=beat,"افتح لعبة لتأكيد القفل وعدّ الدراعات. مؤقت الجلسة مستقل عن اللعبة");
                 Add("حالة قفل الدراع",null,InputLockReport.Fresh(d,now));
                 return Results.Json(new {device=d.Name,checks});
             }
@@ -217,7 +228,6 @@ public static class ConsoleApi
                 // keep the device fresh. Persist at most once every 15s unless something actually changed.
                 var changed = !device.Online || device.LastError != null;
                 var staleBy = now - (device.LastHeartbeatAt ?? 0);
-                device.LastHeartbeatAt = now;
                 device.LastSeenAt = now;
                 device.Online = true;
                 device.LastError = null;
@@ -253,20 +263,20 @@ public static class ConsoleApi
                     }
                 }
 
-                // Controller count -> automatic double/multi pricing (upgrade only, debounced).
+                // A fresh controller count can promote a running session to multi.
                 int? pads = root.TryGetProperty("status", out var pst) && pst.ValueKind == JsonValueKind.Object &&
                             pst.TryGetProperty("controllers", out var pc) && pc.ValueKind == JsonValueKind.Number && pc.TryGetInt32(out var pn) ? pn : null;
                 var running = await db.Sessions.FirstOrDefaultAsync(x => x.DeviceId == device.Id && x.State == "running");
                 var beforePads = device.Controllers;
-                var tier = PadPricing.Observe(device, running, pads, now);
-                if (device.Controllers != beforePads) changed = true;
+                var beforeSince = device.ControllersAt;
+                bool? ready = pst.ValueKind==JsonValueKind.Object && pst.TryGetProperty("multiReady",out var mr) &&
+                    mr.ValueKind is JsonValueKind.True or JsonValueKind.False ? mr.GetBoolean() : null;
+                var tier = PadPricing.Apply(db,device,running,device.PadLocked==0 && ready!=null ? pads : null,now,ready==true);
+                device.LastHeartbeatAt = now;
+                if (device.Controllers != beforePads || device.ControllersAt != beforeSince ||
+                    device.ControllersAt!=null || (device.Controllers!=null && staleBy>=5)) changed=true;
                 if (tier != null && running != null)
                 {
-                    var previous = running.Rate;
-                    SessionCalc.ChangeRate(running, now, tier.Rate, tier.Label);
-                    SessionAudit.Add(db, running, $"auto_rate:pads={pads}:{previous}->{tier.Rate}:{tier.Label}");
-                    db.Alarms.Add(new Alarm { DeviceId = device.Id, DeviceName = device.Name, Type = "auto_rate",
-                        Message = $"اتوصل {pads} دراعات: الجلسة اتحولت {tier.Label} بسعر {Money.Label(tier.Rate)} ج.م/ساعة تلقائيًا", CreatedAt = now });
                     changed = true;
                     var target = new Device { Id = device.Id, Name = device.Name, Ip = device.Ip, Port = device.Port, Token = device.Token };
                     var text = $"سيبر تايم: {pads} دراعات - اللعب بقى {tier.Label} بسعر {TvOverlay.Egp(tier.Rate)} في الساعة";
@@ -319,6 +329,7 @@ public static class ConsoleApi
 
                 await tx.CommitAsync();
                 var hb = await DevicesApi.HeartbeatMs(db);
+                if (device.MultiRate is >0 && running!=null) hb=Math.Min(5000,hb);
                 // overlayRev tells the payload when the TV panel (bill / no time) changed, so it re-fetches it.
                 var overlayRev = TvOverlay.Revision(await TvOverlay.ForDevice(db, device, now));
                 return Results.Json(new { ok = true, leaseSeconds = 300, intervalMs = hb, serverTime = now, overlayRev });

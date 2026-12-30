@@ -16,6 +16,8 @@ public static class DevicesApi
         return $"المحل وصل للحد الأقصى في خطته ({limit} جهاز). امسح جهاز مش مستخدم أو كلم صاحب السيستم يرقّي الخطة.";
     }
 
+    private static bool Station(string? t) => t is "pc" or "ps4" or "ps5" or "billiard" or "racing" or "pingpong" or "cafe" or "foosball";
+    private static bool Manual(string? t) => t is "billiard" or "racing" or "pingpong" or "cafe" or "foosball";
     private static bool ValidRate(decimal? value, bool optional = false) =>
         value is not decimal v || (v >= (optional ? 0m : 0.01m) && v <= 10000m && decimal.Round(v, 2) == v);
     private static bool ValidTiers(decimal single, decimal? dbl, decimal? multi) =>
@@ -90,7 +92,8 @@ public static class DevicesApi
             if (string.IsNullOrWhiteSpace(req.Name) || req.Name.Trim().Length > 80)
                 return CustomerApi.Error("اسم الجهاز مطلوب (حتى 80 حرف)");
             if (req.SortOrder is < 0 or > 100000) return CustomerApi.Error("ترتيب الجهاز غير صحيح");
-            if (!ValidRate(req.HourlyRate) || !ValidRate(req.DoubleRate, true) || !ValidRate(req.MultiRate, true) || req.DefaultMinutes is < 1 or > 600)
+            if (req.Type != null && !Station(req.Type)) return CustomerApi.Error("نوع الجهاز غير معروف");
+            if (!ValidRate(req.HourlyRate, req.Type=="cafe") || !ValidRate(req.DoubleRate, true) || !ValidRate(req.MultiRate, true) || req.DefaultMinutes is < 1 or > 600)
                 return CustomerApi.Error("راجع الأسعار والمدة الافتراضية");
             await using var tx = await db.Database.BeginTransactionAsync();
             await ShiftApi.LockAsync(db);
@@ -105,15 +108,15 @@ public static class DevicesApi
             var device = new Device
             {
                 Name = name,
-                Type = req.Type is "pc" or "ps5" or "ps4" or "billiard" ? req.Type : "ps4",
+                Type = req.Type ?? "ps4",
                 Ip = req.Ip?.Trim(),
                 Port = req.Port,
                 Token = req.Token?.Trim(),
                 TokenHint = string.IsNullOrWhiteSpace(req.Token) ? null : req.Token!.Trim()[..Math.Min(4, req.Token!.Trim().Length)],
-                IsVirtual = req.IsVirtual ?? false,
-                HourlyRate = req.HourlyRate is decimal r ? Money.ToPiastres(r) : 2500,
-                DoubleRate = req.DoubleRate is decimal dr && dr > 0 ? Money.ToPiastres(dr) : null,
-                MultiRate = req.MultiRate is decimal mr && mr > 0 ? Money.ToPiastres(mr) : null,
+                IsVirtual = Manual(req.Type) || (req.IsVirtual ?? false),
+                HourlyRate = req.Type=="cafe" ? 0 : req.HourlyRate is decimal r ? Money.ToPiastres(r) : 2500,
+                DoubleRate = !Manual(req.Type) && req.DoubleRate is decimal dr && dr > 0 ? Money.ToPiastres(dr) : null,
+                MultiRate = !Manual(req.Type) && req.MultiRate is decimal mr && mr > 0 ? Money.ToPiastres(mr) : null,
                 DefaultMinutes = req.DefaultMinutes ?? 60,
                 Notes = req.Notes,
                 SortOrder = req.SortOrder ?? maxOrder + 1
@@ -132,7 +135,8 @@ public static class DevicesApi
             var d = await db.Devices.FindAsync(id);
             if (d == null || !d.Active) return NotFound();
             if (req.SortOrder is < 0 or > 100000) return CustomerApi.Error("ترتيب الجهاز غير صحيح");
-            if (!ValidRate(req.HourlyRate) || !ValidRate(req.DoubleRate, true) || !ValidRate(req.MultiRate, true) || req.DefaultMinutes is < 1 or > 600)
+            if (req.Type != null && !Station(req.Type)) return CustomerApi.Error("نوع الجهاز غير معروف");
+            if (!ValidRate(req.HourlyRate, req.Type=="cafe") || !ValidRate(req.DoubleRate, true) || !ValidRate(req.MultiRate, true) || req.DefaultMinutes is < 1 or > 600)
                 return CustomerApi.Error("راجع الأسعار والمدة الافتراضية");
             if(!ValidTiers(req.HourlyRate??Money.Egp(d.HourlyRate),req.DoubleRate??(d.DoubleRate is int dr?Money.Egp(dr):null),req.MultiRate??(d.MultiRate is int mr?Money.Egp(mr):null))) return CustomerApi.Error("راجع ترتيب أسعار اللعب");
             if(req.Active==true && !d.Active) return CustomerApi.Error("أضف الجهاز من شاشة الأجهزة");
@@ -150,7 +154,9 @@ public static class DevicesApi
             {
                 d.RelayKey=null; d.RelaySeenAt=null; d.PairedAt=null; d.Online=false; d.LastHeartbeatAt=null; d.LastSeenAt=null; d.InputLockReportedAt=null;
             }
-            if (req.Type is "pc" or "ps5" or "ps4" or "billiard") d.Type = req.Type;
+            if (d.Type=="cafe" && req.Type is not (null or "cafe") && req.HourlyRate is not > 0)
+                return CustomerApi.Error("حدد سعر الساعة للجهاز");
+            if (req.Type != null) d.Type = req.Type;
             if (req.Ip != null) d.Ip = string.IsNullOrWhiteSpace(req.Ip) ? null : req.Ip.Trim();
             if (req.Port is int p && p > 0) d.Port = p;
             if (req.HourlyRate is decimal rate && rate > 0) d.HourlyRate = Money.ToPiastres(rate);
@@ -159,6 +165,11 @@ public static class DevicesApi
             if (req.DefaultMinutes is int dm && dm > 0) d.DefaultMinutes = dm;
             if (req.SortOrder is int order) d.SortOrder = order;
             if (req.IsVirtual is bool v) d.IsVirtual = v;
+            if (Manual(d.Type)) {
+                d.IsVirtual = true;
+                d.DoubleRate = d.MultiRate = null;
+                if (d.Type == "cafe") d.HourlyRate = 0;
+            }
             if(req.Active==false && await db.Bookings.AnyAsync(x=>x.DeviceId==id && x.State=="reserved" && x.EndAt>Clock.Now)) return CustomerApi.Error("راجع الحجوزات القادمة قبل تعطيل الجهاز",409);
             if (req.Active is bool a) d.Active = a;
             if (req.Notes != null) d.Notes = req.Notes;

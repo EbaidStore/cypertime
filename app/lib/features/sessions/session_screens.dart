@@ -56,6 +56,10 @@ class _StartSessionSheetState extends State<StartSessionSheet> {
   }
 
   void submit() {
+    if (widget.device['type'] == 'cafe') {
+      Navigator.pop(context, <String, dynamic>{'openTime':true, 'playLabel':'طلبات'});
+      return;
+    }
     final m = int.tryParse(asciiDigits(minutes.text).trim());
     final r = double.tryParse(
       asciiDigits(rate.text).trim().replaceAll(',', '.'),
@@ -118,6 +122,11 @@ class _StartSessionSheetState extends State<StartSessionSheet> {
                 ],
               ),
               const SizedBox(height: 14),
+              if (widget.device['type'] == 'cafe') ...[
+                const DeviceArtwork(type:'cafe',height:110),
+                const SizedBox(height:12),
+                const Text('هتتحاسب على الطلبات بس، من غير رسوم وقت.', textAlign: TextAlign.center),
+              ] else ...[
               // Timed vs open-ended time
               SegmentedButton<bool>(
                 showSelectedIcon: false,
@@ -199,6 +208,7 @@ class _StartSessionSheetState extends State<StartSessionSheet> {
                   ),
                 ),
               ],
+              ],
               if (error != null) ...[
                 const SizedBox(height: 12),
                 Container(
@@ -223,7 +233,7 @@ class _StartSessionSheetState extends State<StartSessionSheet> {
               const SizedBox(height: 16),
               FilledButton(
                 onPressed: submit,
-                child: Text(openTime ? 'ابدأ وقت مفتوح' : 'ابدأ الجلسة'),
+                child: Text(widget.device['type'] == 'cafe' ? 'فتح الترابيزة' : openTime ? 'ابدأ وقت مفتوح' : 'ابدأ الجلسة'),
               ),
             ],
           ),
@@ -406,6 +416,7 @@ class _SessionSheetState extends State<SessionSheet> {
     final targets = devices
         .where((d) =>
             d['id'] != current['id'] &&
+            (d['type'] == 'cafe') == (current['type'] == 'cafe') &&
             d['session'] == null &&
             (d['isVirtual'] == true || d['online'] == true))
         .toList();
@@ -701,6 +712,7 @@ class _SessionSheetState extends State<SessionSheet> {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final data = session;
+    final cafe = data?['playLabel'] == 'طلبات' && data?['rate'] == 0;
     final state = data?['state']?.toString() ?? 'running';
     final running = state == 'running';
     final paused = state == 'paused';
@@ -800,7 +812,7 @@ class _SessionSheetState extends State<SessionSheet> {
                         const LinearProgressIndicator(),
                       if (data != null) ...[
                         Text(
-                          '${(data['playLabel'] ?? 'عادي') == 'عادي' ? 'سنجل' : data['playLabel']} · ${egpLabel(data['rate'])}/ساعة',
+                          cafe ? 'طلبات فقط • بدون سعر للساعة' : '${(data['playLabel'] ?? 'عادي') == 'عادي' ? 'سنجل' : data['playLabel']} · ${egpLabel(data['rate'])}/ساعة',
                           style: TextStyle(color: colors.onSurfaceVariant, fontWeight: FontWeight.w600),
                         ),
                         const SizedBox(height: 10),
@@ -826,12 +838,12 @@ class _SessionSheetState extends State<SessionSheet> {
                             spacing: 8,
                             runSpacing: 8,
                             children: [
-                              if (canEdit)
+                              if (canEdit && !cafe)
                                 action('تغيير السنجل / المالتي', Icons.group, disabled ? null : changePlayMode, primary: true),
                               if (canOrder)
-                                action('أضف مشروب', Icons.local_cafe_outlined, disabled ? null : addDrink, primary: true),
+                                action(cafe ? 'أضف طلب' : 'أضف مشروب', Icons.local_cafe_outlined, disabled ? null : addDrink, primary: true),
                               if (canEdit)
-                                action('نقل لجهاز تاني', Icons.swap_horiz, disabled ? null : transfer),
+                                action(cafe ? 'نقل لترابيزة' : 'نقل لجهاز تاني', Icons.swap_horiz, disabled ? null : transfer),
                               if (canEdit && !openTime)
                                 action('تمديد مخصص', Icons.more_time, disabled ? null : extend),
                               if (canEdit && widget.isOwner)
@@ -856,6 +868,7 @@ class _SessionSheetState extends State<SessionSheet> {
                         ),
                       ],
                       const SizedBox(height: 18),
+                      if (cafe) const DeviceArtwork(type:'cafe',height:90) else
                       // Hero: a compact clock leaves more room for the operations above it.
                       Center(
                         child: RingClock(
@@ -921,8 +934,8 @@ class _SessionSheetState extends State<SessionSheet> {
                         ),
                         child: Column(
                           children: [
-                            billRow('وقت اللعب', live.timeCharge),
-                            billRow('المشروبات', data?['itemsTotal']),
+                            if (!cafe) billRow('وقت اللعب', live.timeCharge),
+                            billRow(cafe ? 'الطلبات' : 'المشروبات', data?['itemsTotal']),
                             Divider(
                               height: 16,
                               color: dark

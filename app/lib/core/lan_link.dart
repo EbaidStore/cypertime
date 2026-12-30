@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'api.dart';
+import 'pad_sample.dart';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/services.dart' show rootBundle;
@@ -51,14 +52,16 @@ class LanLink {
       String? state;
       try { state = utf8.decode(await ch.read('/data/cybertime/state.log', 1024, timeout: _relayTimeout)).trim(); } catch (_) {}
       final before = _lastRelayState[key];
-      if (state != null) _lastRelayState[key] = state;
+      final sample = PadSample.read(before, state);
+      if (state != null) { _lastRelayState[key] = state; } else { _lastRelayState.remove(key); }
       final fresh = state != null && before != null && state != before;
       final lockState = !fresh ? null : state!.contains(' locked=1 ') ? 'locked' : state!.contains(' locked=0 ') ? 'unlocked' : null;
       final command = await api.request('/api/relay/${row['id']}/poll', body: {
         'key': key, 'instance': instance, 'online': true,
         'gameLive': fresh, 'state': lockState,
         'overlayRevision': DateTime.now().difference(_relayOverlayAt[key] ?? DateTime.fromMillisecondsSinceEpoch(0)).inSeconds < 60 ? _relayOverlay[key] : null,
-        // 0.8.2 cannot reliably count controllers while unlocked. Never fabricate a count.
+        'controllers': sample?.count,
+        'multiReady': sample?.ready ?? false,
       }, timeout: const Duration(seconds: 5)) as Map;
       if (command['writer'] != true) { _relayWriters.remove(key); return; }
       _relayWriters[key] = DateTime.now();

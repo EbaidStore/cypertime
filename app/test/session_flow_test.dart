@@ -139,11 +139,16 @@ void main() {
       expect((state.findSession(11)!['items'] as List).length, 2);
       expect(state.calls, contains('POST /api/sessions/11/transfer'));
 
-      await tester.tap(find.descendant(of: find.byType(SessionSheet), matching: find.byTooltip('إغلاق')));
+      final close = find.descendant(
+        of: find.byType(SessionSheet), matching: find.byTooltip('إغلاق'));
+      await tester.ensureVisible(close);
       await tester.pumpAndSettle();
+      await tester.tap(close.hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.byType(SessionSheet), findsNothing);
       final movedCard = find.byKey(const ValueKey('device-card-2'));
       await tester.ensureVisible(movedCard);
-      await tester.tap(movedCard);
+      await tester.tap(movedCard.hitTestable());
       await tester.pumpAndSettle();
       expect(find.byType(SessionSheet), findsOneWidget);
       expect(find.text('تغيير السنجل / المالتي'), findsOneWidget);

@@ -92,16 +92,19 @@ class CountdownTiles extends StatelessWidget {
 String egpLabel(Object? value) =>
     '${(value as num?)?.toStringAsFixed(2) ?? "—"} ج.م';
 
-String deviceTypeLabel(Object? type) => switch (type) {
-  'ps5' => 'بلايستيشن 5',
-  'pc' => 'كمبيوتر',
-  'billiard' => 'بلياردو',
-  _ => 'بلايستيشن 4',
+const stationLabels = <String,String>{
+  'ps4': 'بلايستيشن 4', 'ps5': 'بلايستيشن 5', 'pc': 'كمبيوتر',
+  'billiard': 'بلياردو', 'pingpong': 'بينج بونج', 'racing': 'محاكي سباق',
+  'cafe': 'ترابيزة طلبات', 'foosball': 'بيبي فوت',
 };
-
+String deviceTypeLabel(Object? type) => stationLabels[type] ?? 'جهاز';
 IconData deviceIcon(Object? type) => switch (type) {
   'pc' => Icons.computer_outlined,
   'billiard' => Icons.adjust,
+  'pingpong' => Icons.sports_tennis,
+  'cafe' => Icons.local_cafe_outlined,
+  'racing' => Icons.sports_motorsports,
+  'foosball' => Icons.sports_soccer,
   _ => Icons.sports_esports_outlined,
 };
 
@@ -474,61 +477,16 @@ String asciiDigits(String input) {
 }
 
 class DeviceArtwork extends StatelessWidget {
-  const DeviceArtwork({required this.type, super.key});
+  const DeviceArtwork({required this.type, this.height = 100, super.key});
   final String? type;
+  final double height;
   @override
-  Widget build(BuildContext context) => SizedBox(
-    height: 72,
-    child: Center(child: CustomPaint(
-      size: const Size(116, 66),
-      painter: _DeviceArtworkPainter(type ?? '', Theme.of(context).colorScheme.primary),
-    )),
-  );
-}
-
-class _DeviceArtworkPainter extends CustomPainter {
-  _DeviceArtworkPainter(this.type, this.accent);
-  final String type;
-  final Color accent;
-  @override
-  void paint(Canvas canvas, Size size) {
-    canvas.save();
-    canvas.scale(size.width / 116, size.height / 66);
-    final p = Paint()..isAntiAlias = true;
-    void rect(double x, double y, double w, double h, Color color, [double r = 4]) {
-      p.color = color;
-      canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(x,y,w,h), Radius.circular(r)), p);
-    }
-    void polygon(List<Offset> points, Color color) {
-      p.color = color;
-      final path = Path()..addPolygon(points, true);
-      canvas.drawPath(path, p);
-    }
-    p.color = Colors.black.withValues(alpha: .14);
-    canvas.drawOval(const Rect.fromLTWH(10, 54, 96, 9), p);
-    if (type == 'ps5') {
-      rect(43, 6, 27, 51, const Color(0xff141d2d), 5);
-      polygon([const Offset(36,0),const Offset(48,7),const Offset(48,53),const Offset(34,58),const Offset(29,43),const Offset(32,18)], const Color(0xfff2f4fa));
-      polygon([const Offset(67,7),const Offset(80,0),const Offset(84,20),const Offset(88,43),const Offset(81,58),const Offset(67,53)],const Color(0xffdce3f1));
-      rect(46, 12, 2, 23, accent, 1);
-      rect(55, 44, 3, 7, const Color(0xff73829a), 1);
-    } else if (type == 'ps4') {
-      for (final y in [14.0, 27.0, 40.0]) {
-        polygon([Offset(24,y),Offset(77,y),Offset(96,y+11),Offset(42,y+11)],const Color(0xff303c50));
-        polygon([Offset(24,y),Offset(42,y+11),Offset(42,y+22),Offset(24,y+10)],const Color(0xff111a29));
-        polygon([Offset(42,y+11),Offset(96,y+11),Offset(96,y+22),Offset(42,y+22)],const Color(0xff1a2536));
-      }
-      rect(43, 37, 52, 1.5, accent, 1);
-      rect(73, 47, 14, 2, const Color(0xff050b15), 1);
-    } else {
-      rect(18, 6, 80, 46, const Color(0xff26364c), 5);
-      rect(23, 11, 70, 36, accent.withValues(alpha: .40), 3);
-      rect(54, 50, 8, 9, const Color(0xff26364c));
-      rect(40, 58, 36, 4, const Color(0xff26364c), 2);
-    }
-    canvas.restore();
+  Widget build(BuildContext context) {
+    Widget fallback() => Center(child: Icon(deviceIcon(type), size: height * .62));
+    return SizedBox(height: height, child: !stationLabels.containsKey(type)
+      ? fallback()
+      : RepaintBoundary(child: Image.asset('assets/stations/$type.webp',
+        fit: BoxFit.contain, height: height, semanticLabel: deviceTypeLabel(type),
+        filterQuality: FilterQuality.medium, errorBuilder: (_, error, stack) => fallback())));
   }
-  @override
-  bool shouldRepaint(covariant _DeviceArtworkPainter old) =>
-      old.type != type || old.accent != accent;
 }

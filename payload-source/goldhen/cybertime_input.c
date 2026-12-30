@@ -37,7 +37,7 @@ attr_public uint32_t g_pluginVersion=0x00000500;
 #define CT_NOTIFY "/data/cybertime/notify.txt"
 #define CT_VERSION_FILE "/data/cybertime/plugin.version"  /* so the user can confirm which plugin is loaded */
 #define CT_STATE_FILE "/data/cybertime/ps4lock.state"     /* persisted lock state, competitor-style */
-#define CT_PLUGIN_VERSION "cybertime-plugin-0.8.2"
+#define CT_PLUGIN_VERSION "cybertime-plugin-0.8.2-multi1"
 /* Video hooks capture the game's display buffers and draw the panel. Their detour trampolines work on this
    console (unlike the pad ones), so they are installed normally in plugin_load. The panel is painted by a
    dedicated thread that blocks on the video FLIP EVENT (the competitor's method) and draws into the buffer
@@ -70,7 +70,7 @@ HOOK_INIT(sceVideoOutSubmitFlip);
 HOOK_INIT(sceVideoOutClose);
 
 /* ---------------- controller lock ---------------- */
-static atomic_flag busy=ATOMIC_FLAG_INIT;
+extern int ct_connected_pads(void);
 static atomic_int enabled=0;
 static atomic_uint filter_calls=0;   /* diagnostics: how many times the pad hook ran (is the game using it?) */
 static atomic_int last_neutralized=0;/* diagnostics: did the last filter call zero the pad? */
@@ -79,7 +79,7 @@ static atomic_int last_rs_result=12345;/* diagnostics: last raw return of scePad
 static atomic_int gate_locked=0;           /* worker-computed fallback lock (used only when no server cmd) */
 static _Atomic int64_t now_cached=0;       /* worker refreshes this; the hook must not call the clock itself */
 static atomic_int pad_hook_on=0;           /* are the pad detours installed right now? (worker sets, unload reads) */
-static CtPads pads;
+
 static char pads_path[CT_GATE_PATH];
 
 /* Runs inside scePadRead/scePadReadState, on the GAME's thread — which may hold a kernel spin lock when it
@@ -233,7 +233,7 @@ static void *worker(void *arg){
     int persisted=atomic_load(&cmd_lock);
     CtInputGate tv;
     if(!ct_input_init(&tv,CT_STATE_BASE))return NULL;
-    int64_t next_alive=0,next_file=0,next_pads=0;unsigned hb=0;int was_locked=0;
+    int64_t next_alive=0,next_file=0,multi_since=-1,last_sample=-1;unsigned hb=0;int was_locked=0;
     while(atomic_load(&running)){
         int64_t now=ct_gate_now();
         atomic_store(&now_cached,now);   /* the pad hook reads this instead of calling the clock itself */
@@ -243,25 +243,30 @@ static void *worker(void *arg){
         /* Fallback gate (only used when there is no server command): computed here, on the worker thread,
            where file I/O is safe. The hook just reads the result (gate_locked). */
         { int allow=ct_input_allow(&tv,now); atomic_store(&gate_locked, tv.armed&&!allow?1:0); ct_input_sample(&tv,allow,now); }
-        /* Controller count for multi/double pricing: read the shared pad table and write it to disk.
-           (Live controller scanning is temporarily disabled; see 0.8.1 note.) */
-        if(now>=next_pads){ int cnt; if(!atomic_flag_test_and_set_explicit(&busy,memory_order_acquire)){ cnt=ct_pads_count(&pads,now); atomic_flag_clear_explicit(&busy,memory_order_release); ct_pads_write(pads_path,cnt,now);} next_pads=now+1000; }
         if(now>=next_alive){
+            /* Once per second on the status worker. Only metadata, never button data. */
+            int playing=(atomic_load(&cmd_lock)>=0 ? !atomic_load(&cmd_lock) : !atomic_load(&gate_locked));
+            int cnt=playing ? ct_connected_pads() : -1;
+            if(cnt<3) multi_since=-1;
+            else if(multi_since<0 || now<last_sample || now-last_sample>2200) multi_since=now;
+            last_sample=now;
+            int ready=multi_since>=0 && now-multi_since>=10000;
+            if(cnt<0 || !ct_pads_write(pads_path,cnt,now)) remove(pads_path);
             FILE *f=fopen(CT_ALIVE ".tmp","w");
             if(f){fprintf(f,"CTA1 %d %lld\n",(int)getpid(),(long long)now);fclose(f);rename(CT_ALIVE ".tmp",CT_ALIVE);}
             /* Heartbeat the server reads over FTP to confirm the plugin is alive in-game. */
             FILE *h=fopen(CT_HEARTBEAT ".tmp","w");
-            if(h){fprintf(h,"%u %lld\n",++hb,(long long)now);fclose(h);rename(CT_HEARTBEAT ".tmp",CT_HEARTBEAT);}
+            if(h){fprintf(h,"%u %lld %d %d\n",++hb,(long long)now,cnt,ready);fclose(h);rename(CT_HEARTBEAT ".tmp",CT_HEARTBEAT);}
             /* Diagnostics the user can pull over FTP: what the plugin actually decides each second.
                cmd = value read from ps4lock.cmd (-1 none, 0 unlock, 1 lock); gate = local fallback;
                locked = final decision; padreads = how many times the game called our pad hook (if this
                stops growing, the game is reading the controller through a path we are not hooking). */
             FILE *s=fopen("/data/cybertime/state.log.tmp","w");
-            if(s){fprintf(s,"cmd=%d gate=%d locked=%d padreads=%u hookentries=%u rsresult=%d lastneutral=%d panel_on=%d fb=%d t=%lld\n",
+            if(s){fprintf(s,"cmd=%d gate=%d locked=%d padreads=%u hookentries=%u rsresult=%d lastneutral=%d panel_on=%d fb=%d pads=%d multiReady=%d t=%lld\n",
                 atomic_load(&cmd_lock),atomic_load(&gate_locked),
                 (atomic_load(&cmd_lock)>=0?(atomic_load(&cmd_lock)==1):atomic_load(&gate_locked)),
                 atomic_load(&filter_calls),atomic_load(&hook_entries),atomic_load(&last_rs_result),atomic_load(&last_neutralized),
-                atomic_load(&panel_on),fb.valid,(long long)now);
+                atomic_load(&panel_on),fb.valid,cnt,ready,(long long)now);
                 fclose(s);rename("/data/cybertime/state.log.tmp","/data/cybertime/state.log");}
             next_alive=now+1000;
         }

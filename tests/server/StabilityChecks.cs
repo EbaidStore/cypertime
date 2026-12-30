@@ -41,6 +41,8 @@ internal static class StabilityChecks
         var builder=WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Services.AddDbContext<AppDb>(o=>o.UseSqlite("Data Source="+dbFile));
+        builder.Services.AddSingleton<DiscoveryRegistry>();
+        builder.Services.AddSingleton<DiscoveryService>();
         builder.Services.AddSingleton<LicenseGuard>();
         builder.Services.AddSingleton<ConsoleGateways>();
         builder.Services.AddScoped<AuthService>();
@@ -86,7 +88,8 @@ internal static class StabilityChecks
         app.Use(Idem.HandleConflictAsync);
         app.UseMiddleware<AuthMiddleware>();
         SessionsApi.Map(app); ShopApi.Map(app); StockApi.Map(app); ShiftApi.Map(app);
-        SyncApi.Map(app); PlatformApi.Map(app); LanRelayApi.Map(app);
+        DevicesApi.Map(app); AdvancedSessionsApi.Map(app); PayrollApi.Map(app); OperationsReportApi.Map(app);
+        SyncApi.Map(app); PlatformApi.Map(app); LanRelayApi.Map(app); ConsoleApi.Map(app);
         await app.StartAsync();
         try
         {
@@ -172,6 +175,36 @@ internal static class StabilityChecks
                       (await db.Purchases.SingleAsync()).Paid==0,"no duplicate inventory changes and unpaid amount stays zero");
             }
 
+            var initialCash=(await Send($"/api/shifts/{shiftId}",ownerToken)).Json.GetProperty("expectedCash").GetDecimal();
+            foreach (var kind in new[]{"pingpong","racing","foosball","pc","billiard","ps4","ps5"}) {
+                var station=await Send("/api/devices",ownerToken,new {name="Test "+kind,type=kind,hourlyRate=30,isVirtual=true});
+                Check(station.Status==HttpStatusCode.OK && station.Json.GetProperty("type").GetString()==kind, "save station "+kind);
+            }
+            var cafe1=(await Send("/api/devices",ownerToken,new{name="Cafe A",type="cafe",hourlyRate=0})).Json;
+            var cafe2=(await Send("/api/devices",ownerToken,new{name="Cafe B",type="cafe",hourlyRate=50})).Json;
+            Check(cafe2.GetProperty("hourlyRate").GetDecimal()==0 && cafe2.GetProperty("online").GetBoolean(),"tables cannot accrue play charges");
+            var tableSession=(await Send("/api/devices/"+cafe1.GetProperty("id")+"/session",ownerToken,new{openTime=true})).Json;
+            var tablePath="/api/sessions/"+tableSession.GetProperty("id");
+            Check(tableSession.GetProperty("rate").GetDecimal()==0 && tableSession.GetProperty("openTime").GetBoolean(),"open table without a tariff");
+            Check((await Send(tablePath+"/rate",ownerToken,new{playLabel="عادي",hourlyRate=50})).Status==HttpStatusCode.Conflict,"cannot charge table by time");
+            Check((await Send(tablePath+"/transfer",ownerToken,new{targetDeviceId=deviceId})).Status==HttpStatusCode.Conflict,"cannot transfer free time to a console");
+            Check((await Send(tablePath+"/items",ownerToken,new{menuItemId=itemId,qty=2,requestId=Guid.NewGuid().ToString()})).Status==HttpStatusCode.OK,"two drinks on a table");
+            Check((await Send(tablePath+"/transfer",ownerToken,new{targetDeviceId=cafe2.GetProperty("id").GetInt32()})).Status==HttpStatusCode.OK,"transfer between tables");
+            var tableBill=(await Send(tablePath+"/close",ownerToken,new{paymentMethod="wallet"})).Json;
+            Check(tableBill.GetProperty("total").GetDecimal()==20 && tableBill.GetProperty("seconds").GetInt32()==0 &&
+                tableBill.GetProperty("lines").GetArrayLength()==1,"only drinks on table invoice");
+            var found=(await Send("/api/invoices?search=Drink",ownerToken)).Json;
+            Check(found.GetArrayLength()==2,"filter invoice lines by product");
+            var revenue=(await Send("/api/reports/operations?days=1",ownerToken)).Json;
+            Check(revenue.GetProperty("wallet").GetDecimal()==20 && revenue.GetProperty("food").GetDecimal()==40 &&
+                revenue.GetProperty("drawer").GetDecimal()==initialCash && initialCash==paid.Json.GetProperty("total").GetDecimal(),"wallet excluded from drawer");
+            var staffList=(await Send("/api/payroll",ownerToken)).Json;
+            var staffPath="/api/payroll/"+staffList[0].GetProperty("id")+"/attendance";
+            var mark=new {date=ShopClock.Day(now),status="absent"};
+            Check((await Send(staffPath,staffToken,mark)).Status==HttpStatusCode.Forbidden,"staff cannot edit attendance");
+            Check((await Send(staffPath,ownerToken,mark)).Status==HttpStatusCode.OK,"owner can record attendance");
+            Check((await Send("/api/payroll",ownerToken)).Json[0].GetProperty("absent").GetInt32()==1,"absence recorded once");
+
             var expenseId=Guid.NewGuid().ToString("D");
             var expense=new {amount=5,description="fixture",requestId=expenseId};
             Check((await Send($"/api/shifts/{shiftId}/expenses",ownerToken,expense)).Status==HttpStatusCode.OK,"expense recorded");
@@ -225,6 +258,79 @@ internal static class StabilityChecks
             Check((await Send($"/api/platform/codes/{codeId}/payment",platformToken,new {})).Status==HttpStatusCode.OK,"explicit payment");
             Check((await Send($"/api/platform/codes/{codeId}/revoke",platformToken,new {refunded=false})).Status==HttpStatusCode.Conflict,"paid code can't be silently refunded");
             Check((await Send($"/api/platform/codes/{codeId}/revoke",platformToken,new {refunded=true})).Status==HttpStatusCode.OK,"confirmed refund");
+            // Routed cashier sample -> transaction -> ledger, preserving the previous tariff.
+            var instance=Guid.NewGuid().ToString();
+            int consoleId, runningId;
+            using(var scope=app.Services.CreateScope())
+            {
+                var db=scope.ServiceProvider.GetRequiredService<AppDb>();db.TenantId=shopId;
+                var console=new Device{ShopId=shopId,Name="Multi fixture",Type="ps4",RelayKey="fixture",
+                    IsVirtual=false,HeartbeatsEnabled=true,HourlyRate=3600,DoubleRate=5400,MultiRate=7200};
+                db.Devices.Add(console);await db.SaveChangesAsync();consoleId=console.Id;
+                var live=new Session{ShopId=shopId,DeviceId=consoleId,StartedAt=Clock.Now-600,
+                    Rate=3600,PlannedMinutes=60,State="running"};
+                db.Sessions.Add(live);await db.SaveChangesAsync();runningId=live.Id;
+            }
+            async Task Poll(int? controllers,bool multiReady=true,bool gameLive=true,string state="unlocked") {
+                var reply=await Send($"/api/relay/{consoleId}/poll",staffToken,new {key="fixture",instance,online=true,state,gameLive,controllers,multiReady});
+                Check(reply.Status==HttpStatusCode.OK && reply.Json.GetProperty("writer").GetBoolean(),"staff relay heartbeat accepted");
+            }
+            async Task SetWindow(int age) {
+                using var scope=app.Services.CreateScope();
+                var db=scope.ServiceProvider.GetRequiredService<AppDb>();db.TenantId=shopId;
+                var d=await db.Devices.SingleAsync(x=>x.Id==consoleId);
+                d.ControllersAt=Clock.Now-15; d.LastHeartbeatAt=Clock.Now-age;
+                await db.SaveChangesAsync();
+            }
+            async Task<(int Rate,long? Since,int? Pads)> Reading() {
+                using var scope=app.Services.CreateScope();
+                var db=scope.ServiceProvider.GetRequiredService<AppDb>();db.TenantId=shopId;
+                var d=await db.Devices.SingleAsync(x=>x.Id==consoleId);
+                return ((await db.Sessions.SingleAsync(x=>x.Id==runningId)).Rate,d.ControllersAt,d.Controllers);
+            }
+            await Poll(2);
+            Check(await Reading()==(3600,null,2),"no automatic double charge for two controllers");
+            var diag=await Send($"/api/devices/{consoleId}/diagnostics",ownerToken);
+            Check(diag.Status==HttpStatusCode.OK && diag.Json.GetProperty("checks")[0].GetProperty("ok").GetBoolean(),
+                "diagnostics show live controller status");
+            await Poll(3);await SetWindow(20);await Poll(3);
+            Check((await Reading()).Rate==3600,"lost contact resets the qualification window");
+            await SetWindow(1);await Poll(4,false);
+            Check((await Reading()).Rate==3600,"game-side instability cannot increase the bill");
+            await Poll(3,true,false);
+            Check(await Reading()==(3600,null,null),"game exit discards pending multi");
+            await Poll(3,true,true,"locked");
+            Check(await Reading()==(3600,null,null),"locked controller reports ignored");
+            await Poll(3);await SetWindow(1);await Poll(4);await Poll(4);await Poll(1);
+            Check(await Reading()==(7200,null,1),"multi survives disconnection");
+            using(var scope=app.Services.CreateScope())
+            {
+                var db=scope.ServiceProvider.GetRequiredService<AppDb>();db.TenantId=shopId;
+                var live=await db.Sessions.SingleAsync(x=>x.Id==runningId);
+                Check(live.RateFromElapsed>=600 && live.RateBaseCharge==live.RateFromElapsed &&
+                    SessionCalc.TimeCharge(live,live.StartedAt+live.RateFromElapsed+60)==live.RateBaseCharge+120,
+                    "exact old charge retained and only next minute billed at multi");
+                Check(await db.Alarms.CountAsync(x=>x.DeviceId==consoleId && x.Type=="auto_rate")==1 &&
+                    await db.SessionAudits.CountAsync(x=>x.SessionId==runningId && x.Kind.StartsWith("auto_rate"))==1,
+                    "one cashier alarm and audit after repeated polls");
+            }
+            const string displayToken="ct-integration-test-direct";
+            using(var scope=app.Services.CreateScope()){
+                var db=scope.ServiceProvider.GetRequiredService<AppDb>();db.TenantId=shopId;
+                var d=await db.Devices.SingleAsync(x=>x.Id==consoleId);
+                d.RelayKey=null;d.Token=displayToken;d.Controllers=null;d.ControllersAt=null;
+                var live=await db.Sessions.SingleAsync(x=>x.Id==runningId);
+                SessionCalc.ChangeRate(live,Clock.Now,3600,"سنجل");
+                await db.SaveChangesAsync();
+            }
+            async Task Direct(bool ready) {
+                var reply=await Send("/console/events",displayToken,new {status=new {controllers=3, multiReady=ready, state="running",lockInput=false}});
+                Check(reply.Status==HttpStatusCode.OK,"direct controller report accepted");
+            }
+            await Direct(false); await SetWindow(1); await Direct(false);
+            Check((await Reading()).Rate==3600,"unstable direct count ignored");
+            await Direct(true);
+            Check((await Reading()).Rate==7200,"direct report switches tariff");
             // Actual concurrent HTTP calls, each with its own DbContext, same tenant.
             var renewals=await Task.WhenAll(Send("/api/license/redeem",null,new {code="TESTCODE-001"}),Send("/api/license/redeem",null,new {code="TESTCODE-002"}));
             Check(renewals.All(x=>x.Status==HttpStatusCode.OK),"concurrent distinct renewals accepted");
