@@ -21,6 +21,7 @@ import 'core/sync_cache.dart';
 import 'core/sync_controller.dart';
 import 'core/shift_handover.dart';
 import 'core/offline_queue.dart';
+import 'core/offline_auth.dart';
 import 'core/sync_banner.dart';
 import 'features/customers/customers.dart';
 import 'features/cafe/cafe.dart';

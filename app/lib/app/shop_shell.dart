@@ -489,6 +489,15 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
           user['role'] != 'platform')
         throw const FormatException('استخدم حساب صاحب محل أو استاف');
       await locator.remember(origin.toString());
+      // Enable offline sign-in next time: cache a salted hash of the password + the token
+      // and profile, so the cashier can still open the app if the server is unreachable.
+      await OfflineAuth(storage).remember(
+        origin: origin.toString(),
+        username: username.text.trim(),
+        password: password.text,
+        token: res['token'] as String,
+        profile: res,
+      );
       if (!mounted) return;
       password.clear();
       server.text = origin.toString();
@@ -527,6 +536,36 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
         );
       }
     } on Object catch (e) {
+      // Server unreachable (offline / cold-started): fall back to cached offline sign-in for
+      // this same server + user, verified against the salted password hash stored last time.
+      if (entry == 'login' && e is ApiError && e.status == 0 && mounted) {
+        try {
+          final origin = ShopApi.parseOrigin(
+            server.text, allowLocalHttp: allowLocalHttp,
+          );
+          final cached = await OfflineAuth(storage).verify(
+            origin: origin.toString(),
+            username: username.text.trim(),
+            password: password.text,
+          );
+          if (cached != null && mounted) {
+            password.clear();
+            server.text = origin.toString();
+            setState(() {
+              api = widget.apiFactory(
+                origin, token: cached['token'] as String,
+              );
+              profile = cached['profile'] as Map<String, dynamic>;
+              stale = true;
+            });
+            sync.markOffline();
+            unawaited(refresh()); // keeps retrying; reconnects when the server returns
+            return;
+          }
+        } catch (_) {
+          // fall through to the normal error message below
+        }
+      }
       if (mounted)
         setState(
           () => error = e is ApiError
