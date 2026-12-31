@@ -595,9 +595,17 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
     setState(() => refreshing = true);
     final watch = Stopwatch()..start();
     try {
+      // While offline, give a cold-started cloud server time to wake (its first request after
+      // an idle sleep can take ~20s). The short readTimeout would expire before the server
+      // answers, so the periodic refresh could never reconnect and the app stayed stuck offline.
+      // A longer timeout only while offline rides out the cold start and auto-recovers; once
+      // online we keep the fast readTimeout.
+      final reconnectTimeout = (sync.online.value && profile != null)
+          ? client.readTimeout
+          : const Duration(seconds: 30);
       final responses = await Future.wait<dynamic>([
-        client.request('/api/auth/me', timeout: client.readTimeout),
-        client.request('/api/devices', timeout: client.readTimeout),
+        client.request('/api/auth/me', timeout: reconnectTimeout),
+        client.request('/api/devices', timeout: reconnectTimeout),
       ]);
       final me = responses[0] as Map<String,dynamic>;
       final rows = (responses[1] as List).cast<Map<String,dynamic>>();
@@ -881,6 +889,10 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
               ],
             )
           : null,
+      // Small floating store button. The app is RTL, so the default (end) location places it
+      // in the bottom-left corner, WhatsApp-style, instead of the big card on the board.
+      floatingActionButton:
+          connected && api != null ? StorefrontFab(api: api!) : null,
       body: SafeArea(
         child: Column(
           children: [
@@ -1745,10 +1757,6 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                     ),
                   ),
                 ),
-              if (isOwner && api != null) ...[
-                const SizedBox(height: 4),
-                StorefrontCard(api: api!),
-              ],
               const SizedBox(height: 10),
             ],
           ),
@@ -2176,10 +2184,6 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                 ),
               ),
             ),
-          if (isOwner && api != null) ...[
-            StorefrontCard(api: api!),
-            const SizedBox(height: 6),
-          ],
           if (isOwner)
             OutlinedButton.icon(
               onPressed: openDiscovery,
