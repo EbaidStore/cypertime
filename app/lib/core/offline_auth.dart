@@ -49,8 +49,29 @@ class OfflineAuth {
     }
   }
 
-  /// Returns the cached {token, profile} when the offline credentials match the stored
-  /// record for this exact server + username, otherwise null.
+  /// Refresh the cached token and the device board on every successful online sync, so an
+  /// offline sign-in restores the latest devices (not an empty list). Kept separate from
+  /// the main board cache, which is wiped on logout — this one survives so the shop can
+  /// still work offline after a logout. No-op if there is no remembered login yet.
+  Future<void> saveBoard({
+    required String origin,
+    String? token,
+    required List<Map<String, dynamic>> devices,
+  }) async {
+    try {
+      final raw = await _s.read(key: _key);
+      if (raw == null || raw.isEmpty) return;
+      final d = jsonDecode(raw) as Map<String, dynamic>;
+      if (d['origin'] != origin) return;
+      if (token != null) d['token'] = token;
+      d['devices'] = devices;
+      d['boardAt'] = DateTime.now().toIso8601String();
+      await _s.write(key: _key, value: jsonEncode(d));
+    } catch (_) {}
+  }
+
+  /// Returns the cached {token, profile, devices} when the offline credentials match the
+  /// stored record for this exact server + username, otherwise null.
   Future<Map<String, dynamic>?> verify({
     required String origin,
     required String username,
@@ -65,6 +86,9 @@ class OfflineAuth {
       return {
         'token': d['token'] as String,
         'profile': (d['profile'] as Map).cast<String, dynamic>(),
+        'devices': (d['devices'] as List? ?? const [])
+            .map((e) => (e as Map).cast<String, dynamic>())
+            .toList(),
       };
     } catch (_) {
       return null;

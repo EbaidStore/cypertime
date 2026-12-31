@@ -551,11 +551,16 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
           if (cached != null && mounted) {
             password.clear();
             server.text = origin.toString();
+            // Restore the last-synced devices so the board isn't empty offline.
+            final cachedDevices = (cached['devices'] as List)
+                .cast<Map<String, dynamic>>();
             setState(() {
               api = widget.apiFactory(
                 origin, token: cached['token'] as String,
               );
               profile = cached['profile'] as Map<String, dynamic>;
+              devices = cachedDevices;
+              savedAt = DateTime.now();
               stale = true;
             });
             sync.markOffline();
@@ -719,6 +724,13 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
       } catch (_) {
         /* An online board remains usable if secure storage is unavailable. */
       }
+      // Keep the offline-login board in step with the latest sync, so an offline sign-in
+      // (which survives logout, unlike the cache above) restores the current devices.
+      unawaited(OfflineAuth(storage).saveBoard(
+        origin: client.origin.toString(),
+        token: client.token,
+        devices: snapshot,
+      ));
       if (generation != guard) await storage.delete(key: storageKey);
     } on Object catch (e) {
       if (!mounted || generation != guard) return;
