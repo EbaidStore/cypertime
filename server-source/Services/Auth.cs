@@ -115,7 +115,7 @@ public class AuthService
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
         _db.AuthTokens.Add(new AuthToken
         {
-            Token = TokenHash.Of(token), UserId = user.Id, ExpiresAt = Clock.Now + 60 * 60 * 14,
+            Token = TokenHash.Of(token), UserId = user.Id, ExpiresAt = Clock.Now + 30 * 86400,
             CreatedAt = Clock.Now, Label = ClientLabel
         });
 

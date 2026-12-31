@@ -1450,11 +1450,60 @@ class _ShopScreenState extends State<ShopScreen> with WidgetsBindingObserver {
                   subtitle: Text(DateTime.fromMillisecondsSinceEpoch(i['paidAtMs'] as int).toLocal().toString().substring(0, 16)),
                   trailing: Text(egpLabel(i['total']))),
             ])),
-            actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إغلاق'))],
+            actions: [
+              TextButton(
+                onPressed: () async {
+                  Navigator.pop(ctx);
+                  await _clearLocalLedger();
+                },
+                child: const Text('تم المراجعة — امسح السجل'),
+              ),
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إغلاق')),
+            ],
           )),
         ),
       ),
     );
+  }
+
+  /// Clears the old, un-synced local ledger (reference-only sessions + invoices) after the
+  /// owner has reconciled it with the real revenue. Reference-only data, so this only removes
+  /// the local journal — it never touches server records — and it asks to confirm first.
+  Future<void> _clearLocalLedger() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('مسح السجل المحلي'),
+        content: const Text(
+          'ده هيشيل السجل القديم غير المزامن نهائيًا من الجهاز ده. تأكد إنك راجعته مع الإيراد الأول عشان ما يضيعش. تكمّل؟',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('رجوع'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('امسح'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final key = _localKey;
+    setState(() {
+      _localSess.clear();
+      _localInvoices.clear();
+    });
+    if (key != null) {
+      try {
+        await storage.delete(key: key);
+      } catch (_) {}
+    }
+    if (mounted)
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('اتمسح السجل المحلي القديم.')),
+      );
   }
 
   Widget desktopConsole(ColorScheme colors) {
